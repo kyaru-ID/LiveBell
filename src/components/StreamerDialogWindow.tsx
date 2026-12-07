@@ -2,33 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useStreamerSearch } from "../hooks/useStreamerSearch";
-import {
-  MAX_SAVED_ROOMS,
-  type AppConfig,
-  type SavedRoom,
-} from "../types/config";
+import type { AppConfig } from "../types/config";
 import {
   STREAMER_NOT_FOUND_HINT,
   type StreamerCandidate,
+  type StreamerDialogTarget,
 } from "../types/streamer";
 import { roomIdFromInput } from "../utils/roomId";
+import { saveFollowedRoom } from "../utils/savedRooms";
 import { Button, Input } from "./ui";
 import { StatusBanner } from "./control/settings-ui";
 import { StreamerCandidateList } from "./StreamerCandidateList";
-
-type StreamerDialogOpened = {
-  savedRoomId: string | null;
-};
-
-/** 与 useSavedRooms 同款 id 生成（窗口是独立 webview，拿不到主界面的 hook 实例）。 */
-function createSavedRoomId() {
-  return `room-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-/** 新主播排在列表最前（与 useSavedRooms 的 nextSavedRoomOrder 一致）。 */
-function nextSavedRoomOrder(rooms: SavedRoom[]) {
-  return rooms.reduce((min, room) => Math.min(min, room.order), 0) - 1;
-}
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -40,11 +24,14 @@ function errorMessage(error: unknown) {
  */
 export function StreamerDialogWindow() {
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const targetVersionRef = useRef(0);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [roomInput, setRoomInput] = useState("");
   const [groupIds, setGroupIds] = useState<string[]>([]);
+  const [draftRoomId, setDraftRoomId] = useState<string | null>(null);
+  const [roomAliases, setRoomAliases] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -66,10 +53,11 @@ export function StreamerDialogWindow() {
   }, []);
 
   const applyTarget = useCallback(
-    (savedRoomId: string | null, loaded: AppConfig | null) => {
+    (target: StreamerDialogTarget | null, loaded: AppConfig | null) => {
       setConfirmDelete(false);
       setError(null);
       clear();
+      const savedRoomId = target?.savedRoomId;
       const room =
         savedRoomId && loaded
           ? loaded.savedRooms.find((candidate) => candidate.id === savedRoomId)
@@ -79,12 +67,16 @@ export function StreamerDialogWindow() {
         setName(room.displayName);
         setRoomInput(room.roomId);
         setGroupIds(room.groupIds);
+        setDraftRoomId(null);
+        setRoomAliases([]);
         return;
       }
       setEditingId(null);
-      setName("");
-      setRoomInput("");
-      setGroupIds([]);
+      setName(target?.draft?.name?.trim() ?? "");
+      setRoomInput(target?.draft?.roomId ?? "");
+      setGroupIds(target?.draft?.groupIds ?? []);
+      setDraftRoomId(roomIdFromInput(target?.draft?.roomId ?? ""));
+      setRoomAliases(target?.draft?.roomAliases ?? []);
     },
     [clear],
   );
@@ -97,22 +89,31 @@ export function StreamerDialogWindow() {
   }
 
   useEffect(() => {
+    let disposed = false;
     // 窗口可能是刚建出来的，事件已经发过了，所以先主动取一次待处理目标。
     void (async () => {
+      const version = ++targetVersionRef.current;
       const loaded = await loadConfig();
-      const pending = await invoke<string | null>(
+      const pending = await invoke<StreamerDialogTarget>(
         "streamer_dialog_target",
       ).catch(() => null);
-      applyTarget(pending ?? null, loaded);
+      if (disposed || version !== targetVersionRef.current) {
+        return;
+      }
+      applyTarget(pending, loaded);
       focusName();
     })();
 
-    const unlisten = listen<StreamerDialogOpened>(
+    const unlisten = listen<StreamerDialogTarget>(
       "streamer-dialog-opened",
       (event) => {
-        const target = event.payload?.savedRoomId ?? null;
+        const target = event.payload;
+        const version = ++targetVersionRef.current;
         void (async () => {
           const loaded = await loadConfig();
+          if (disposed || version !== targetVersionRef.current) {
+            return;
+          }
           applyTarget(target, loaded);
           focusName();
         })();
@@ -128,6 +129,7 @@ export function StreamerDialogWindow() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => {
+      disposed = true;
       window.removeEventListener("keydown", handleKeyDown);
       void unlisten.then((unlistenFn) => unlistenFn());
     };
@@ -180,13 +182,7 @@ export function StreamerDialogWindow() {
   }
 
   async function save() {
-    const nextName = name.trim();
-    if (!nextName) {
-      setError("请输入主播名称。");
-      return;
-    }
-    if (!roomId) {
-      setError("请输入有效房间号或 live.bilibili.com 链接。");
+    if (isSaving) {
       return;
     }
 
@@ -194,55 +190,16 @@ export function StreamerDialogWindow() {
     setError(null);
     try {
       const loaded = await invoke<AppConfig>("load_app_config");
-      const duplicated = loaded.savedRooms.find(
-        (room) => room.id !== editingId && room.roomId === roomId,
-      );
-      if (duplicated) {
-        setError(`直播间 ${roomId} 已经在关注列表里了。`);
-        return;
-      }
-      if (!editingId && loaded.savedRooms.length >= MAX_SAVED_ROOMS) {
-        setError(`第一版最多支持同时关注 ${MAX_SAVED_ROOMS} 位主播。`);
-        return;
-      }
-
-      const validGroupIds = new Set(
-        loaded.savedRoomGroups.map((group) => group.id),
-      );
-      const nextGroupIds = groupIds.filter((groupId) =>
-        validGroupIds.has(groupId),
-      );
-      const now = new Date().toISOString();
-      const savedRooms = editingId
-        ? loaded.savedRooms.map((room) =>
-            room.id === editingId
-              ? {
-                  ...room,
-                  displayName: nextName,
-                  anchorName: nextName,
-                  roomId,
-                  groupIds: nextGroupIds,
-                  updatedAt: now,
-                }
-              : room,
-          )
-        : [
-            {
-              id: createSavedRoomId(),
-              roomId,
-              displayName: nextName,
-              anchorName: nextName,
-              groupIds: nextGroupIds,
-              order: nextSavedRoomOrder(loaded.savedRooms),
-              isEnabled: true,
-              liveState: "unknown" as const,
-              updatedAt: now,
-            },
-            ...loaded.savedRooms,
-          ];
-
+      const nextConfig = saveFollowedRoom(loaded, {
+        roomId: roomInput,
+        name,
+        groupIds,
+        editingId: editingId ?? undefined,
+        // 别名只属于预填的房间；用户换成其它房间后不能继续沿用。
+        roomAliases: roomId === draftRoomId ? roomAliases : undefined,
+      });
       const saved = await invoke<AppConfig>("save_app_config", {
-        config: { ...loaded, savedRooms },
+        config: nextConfig,
         baseConfig: loaded,
       });
       setConfig(saved);

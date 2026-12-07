@@ -46,6 +46,7 @@ export function HomeWindow({ config, onConfigChange }: HomeWindowProps) {
   const roomIdsKey = config.savedRooms.map((room) => room.id).join(",");
   useEffect(() => {
     void invoke("sync_room_avatars").catch(() => undefined);
+    void invoke("repair_saved_room_names").catch(() => undefined);
   }, [roomIdsKey]);
 
   useEffect(() => {
@@ -149,7 +150,7 @@ export function HomeWindow({ config, onConfigChange }: HomeWindowProps) {
       <div className="grid min-h-0 min-w-0 flex-1 content-start gap-4 overflow-y-auto overflow-x-hidden px-6 py-5 max-[519px]:px-4">
         <ConnectPanel
           commandErrors={connections.commandErrors}
-          onAddToSaved={(roomId) => rooms.saveRoom(roomId)}
+          onAddToSaved={rooms.saveTemporaryRoom}
           onDisconnectAll={connections.disconnectTemporaryRooms}
           onDisconnectSession={connections.disconnectSession}
           temporarySessions={connections.temporarySessions}

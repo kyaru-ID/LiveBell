@@ -70,6 +70,7 @@ pub fn run() {
         .manage(bilibili::filter_runtime::FilterRuntimeState::default())
         .manage(bilibili::send::SendDanmakuState::default())
         .manage(bilibili::recording::DanmakuRecorder::default())
+        .manage(bilibili::avatar_cache::SavedRoomNameRepairState::default())
         .manage(args)
         .manage(window_control::EditModeState::default())
         .manage(window_control::StreamerDialogTarget::default())
@@ -207,6 +208,7 @@ pub fn run() {
             bilibili::diagnostics::test_bilibili_api,
             bilibili::streamer_search::streamer_search,
             bilibili::avatar_cache::sync_room_avatars,
+            bilibili::avatar_cache::repair_saved_room_names,
             bilibili::avatar_cache::refresh_room_avatars,
             bilibili::auth::auth_get_status,
             bilibili::auth::auth_start_qr_login,

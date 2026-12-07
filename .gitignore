@@ -7,7 +7,7 @@ _release/
 _backup*/
 
 # 便携模式的数据目录（含 B 站登录 Cookie，绝不能入库）
-Data/
+/Data/
 
 # ===== Rust / Tauri 版 =====
 # 日志

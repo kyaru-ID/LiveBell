@@ -67,6 +67,7 @@ pub async fn connect_bilibili_room(
     // 弹幕层默认不显示（tauri.conf.json 里 main 窗口 visible=false）：连上第一个房间后再出现，
     // 对齐 C# 老版「启动只显示主窗口、连房间后才有弹幕窗」。之后仍可由托盘/快捷键手动显示或隐藏。
     if let Some(window) = app.get_webview_window("main") {
+        crate::window_control::set_overlay_visibility_intent(&app, true);
         if let Err(error) = window.show() {
             warn!(
                 target: "livebell::bilibili",

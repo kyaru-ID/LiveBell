@@ -120,7 +120,7 @@ export function ControlPanel({
     savedRoomError,
     savedRoomSearchQuery,
     saveCurrentRoom,
-    saveRoom,
+    saveTemporaryRoom,
     saveEditedRoom,
     selectedSavedRoomGroupId,
     setEditingSavedRoom,
@@ -292,9 +292,7 @@ export function ControlPanel({
             onRoomIdChange={setDraftRoomId}
             onSaveCurrentRoom={saveCurrentRoom}
             onSaveEditedRoom={saveEditedRoom}
-            onSaveTemporaryRoom={(session) =>
-              saveRoom(String(session.requestedRoomId), session.anchorName)
-            }
+            onSaveTemporaryRoom={saveTemporaryRoom}
             onSearchQueryChange={setSavedRoomSearchQuery}
             onStartEditRoom={startEditSavedRoom}
             onStopEditRoom={() => setEditingSavedRoom(null)}

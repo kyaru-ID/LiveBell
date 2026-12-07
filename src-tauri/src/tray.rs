@@ -238,6 +238,12 @@ fn probe_notify_icon(app: &AppHandle) {
 pub fn prevent_close_to_tray<R: Runtime>(window: &Window<R>, event: &tauri::WindowEvent) {
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
+        if window.label() == "main" {
+            window
+                .app_handle()
+                .state::<EditModeState>()
+                .set_overlay_should_be_visible(false);
+        }
         let _ = window.hide();
         tracing::info!(
             target: "livebell::tray",
@@ -271,6 +277,9 @@ fn show_window_by_label(app: &AppHandle, label: &str) -> Result<(), String> {
     let window = app
         .get_webview_window(label)
         .ok_or_else(|| format!("window not found: {}", label))?;
+    if label == "main" {
+        window_control::set_overlay_visibility_intent(app, true);
+    }
     window.show().map_err(|error| error.to_string())?;
     // 弹幕层显示后按当前编辑模式重新应用穿透，否则托盘唤出的弹幕层会拦住鼠标点击。
     if label == "main" {
@@ -283,5 +292,8 @@ fn hide_window_by_label(app: &AppHandle, label: &str) -> Result<(), String> {
     let window = app
         .get_webview_window(label)
         .ok_or_else(|| format!("window not found: {}", label))?;
+    if label == "main" {
+        window_control::set_overlay_visibility_intent(app, false);
+    }
     window.hide().map_err(|error| error.to_string())
 }

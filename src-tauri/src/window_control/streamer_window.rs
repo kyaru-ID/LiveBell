@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use super::home_window::HOME_WINDOW_LABEL;
@@ -12,25 +12,44 @@ pub const STREAMER_WINDOW_LABEL: &str = "streamer";
 const STREAMER_WINDOW_WIDTH: f64 = 520.0;
 const STREAMER_WINDOW_HEIGHT: f64 = 560.0;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct StreamerDialogOpened {
+pub struct StreamerDraft {
+    pub room_id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub room_aliases: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamerDialogOpened {
     /// None 表示新增；Some(id) 表示编辑关注列表里的哪一条。
     saved_room_id: Option<String>,
+    /// 从临时连接打开新增窗口时预填；编辑时忽略草稿。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    draft: Option<StreamerDraft>,
 }
 
 /// 窗口刚建好时前端还没挂载，`streamer-dialog-opened` 事件会丢；
-/// 这里同时存一份待处理目标，前端挂载后主动 take 一次。
+/// 这里同时存一份待处理目标，前端挂载后主动读取。
 #[derive(Default)]
-pub struct StreamerDialogTarget(Mutex<Option<String>>);
+pub struct StreamerDialogTarget(Mutex<StreamerDialogOpened>);
 
 /// 读当前目标：None=新增，Some(id)=编辑。
 /// 故意只读不清空：React StrictMode 下 effect 会跑两遍，若第一遍把值取走，
 /// 第二遍就会拿到 None 并把已填好的编辑态清空（这个坑实测踩过）。
 /// 每次 open 都会整体覆盖，所以不会残留上一次的目标。
 /// 由 window_control::mod 包成 tauri 命令（跨模块定义命令宏会重名）。
-pub fn streamer_dialog_target(state: State<'_, StreamerDialogTarget>) -> Option<String> {
-    state.0.lock().map(|target| target.clone()).unwrap_or(None)
+pub fn streamer_dialog_target(state: State<'_, StreamerDialogTarget>) -> StreamerDialogOpened {
+    state
+        .0
+        .lock()
+        .map(|target| target.clone())
+        .unwrap_or_default()
 }
 
 // 必须是 async：同步命令在主线程执行，而建窗/显示窗口需要主线程继续跑事件循环，
@@ -38,7 +57,16 @@ pub fn streamer_dialog_target(state: State<'_, StreamerDialogTarget>) -> Option<
 pub async fn open_streamer_dialog_window(
     app: AppHandle,
     saved_room_id: Option<String>,
+    draft: Option<StreamerDraft>,
 ) -> Result<(), String> {
+    let target = StreamerDialogOpened {
+        draft: if saved_room_id.is_none() { draft } else { None },
+        saved_room_id,
+    };
+    // 新建 WebView 后前端可能立即挂载，必须先保存目标再建窗。
+    if let Some(state) = app.try_state::<StreamerDialogTarget>() {
+        *state.0.lock().map_err(|error| error.to_string())? = target.clone();
+    }
     let window = match app.get_webview_window(STREAMER_WINDOW_LABEL) {
         Some(window) => window,
         None => {
@@ -63,17 +91,8 @@ pub async fn open_streamer_dialog_window(
 
     window.show().map_err(|error| error.to_string())?;
     window.set_focus().map_err(|error| error.to_string())?;
-    if let Some(state) = app.try_state::<StreamerDialogTarget>() {
-        if let Ok(mut target) = state.0.lock() {
-            *target = saved_room_id.clone();
-        }
-    }
-    app.emit_to(
-        STREAMER_WINDOW_LABEL,
-        "streamer-dialog-opened",
-        StreamerDialogOpened { saved_room_id },
-    )
-    .map_err(|error| error.to_string())?;
+    app.emit_to(STREAMER_WINDOW_LABEL, "streamer-dialog-opened", target)
+        .map_err(|error| error.to_string())?;
     tracing::info!(target: "livebell::window", "streamer dialog window opened");
     Ok(())
 }

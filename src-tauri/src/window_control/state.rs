@@ -1,4 +1,7 @@
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 use tauri_plugin_global_shortcut::Shortcut;
 
@@ -8,6 +11,7 @@ use super::shortcuts::{
 
 pub struct EditModeState {
     pub(super) enabled: Mutex<bool>,
+    overlay_should_be_visible: AtomicBool,
     pub(super) shortcut: Mutex<ShortcutBinding>,
     pub(super) overlay_shortcut: Mutex<ShortcutBinding>,
     pub(super) send_shortcut: Mutex<ShortcutBinding>,
@@ -18,11 +22,38 @@ impl Default for EditModeState {
     fn default() -> Self {
         Self {
             enabled: Mutex::new(false),
+            overlay_should_be_visible: AtomicBool::new(false),
             shortcut: Mutex::new(default_shortcut_binding()),
             overlay_shortcut: Mutex::new(default_overlay_shortcut_binding()),
             send_shortcut: Mutex::new(default_send_shortcut_binding()),
             send_drag: Mutex::new(None),
         }
+    }
+}
+
+impl EditModeState {
+    pub(super) fn overlay_should_be_visible(&self) -> bool {
+        self.overlay_should_be_visible.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_overlay_should_be_visible(&self, visible: bool) {
+        self.overlay_should_be_visible
+            .store(visible, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_visibility_intent_defaults_to_hidden_and_can_be_cancelled() {
+        let state = EditModeState::default();
+        assert!(!state.overlay_should_be_visible());
+        state.set_overlay_should_be_visible(true);
+        assert!(state.overlay_should_be_visible());
+        state.set_overlay_should_be_visible(false);
+        assert!(!state.overlay_should_be_visible());
     }
 }
 

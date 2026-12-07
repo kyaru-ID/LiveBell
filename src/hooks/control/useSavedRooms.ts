@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import type { EditingSavedRoom } from "../../components/control/SavedRoomList";
 import {
   ALL_SAVED_ROOM_GROUP_ID,
-  MAX_SAVED_ROOMS,
   UNGROUPED_SAVED_ROOM_GROUP_ID,
   dedupeSavedRoomGroupIds,
   type AppConfig,
@@ -10,6 +10,9 @@ import {
   type SavedRoom,
 } from "../../types/config";
 import { roomIdFromInput } from "../../utils/roomId";
+import type { RoomSessionSnapshot } from "../../types/roomSession";
+import type { StreamerDialogDraft } from "../../types/streamer";
+import { normalizeAnchorName, saveFollowedRoom } from "../../utils/savedRooms";
 import type { AppConfigUpdater } from "./useControlConfig";
 
 type UseSavedRoomsParams = {
@@ -31,6 +34,7 @@ export function useSavedRooms({
     ALL_SAVED_ROOM_GROUP_ID,
   );
   const [savedRoomSearchQuery, setSavedRoomSearchQuery] = useState("");
+  const savingRoomIds = useRef(new Set<string>());
 
   const filteredSavedRooms = useMemo(
     () =>
@@ -59,61 +63,51 @@ export function useSavedRooms({
     await saveRoom(draftRoomId ?? "");
   }
 
-  async function saveRoom(rawRoomId: string, anchorName?: string) {
+  async function saveTemporaryRoom(session: RoomSessionSnapshot) {
+    await saveRoom(
+      String(session.roomId ?? session.requestedRoomId),
+      session.anchorName,
+      [String(session.requestedRoomId)],
+    );
+  }
+
+  async function saveRoom(
+    rawRoomId: string,
+    anchorName?: string,
+    roomAliases: string[] = [],
+  ) {
     const roomId = roomIdFromInput(rawRoomId);
     if (!roomId) {
       setSavedRoomError("请输入有效房间号或 live.bilibili.com 链接。");
       return;
     }
-    if (
-      !config.savedRooms.some((room) => room.roomId === roomId) &&
-      config.savedRooms.length >= MAX_SAVED_ROOMS
-    ) {
-      setSavedRoomError(`第一版最多支持同时关注 ${MAX_SAVED_ROOMS} 位主播。`);
-      return;
-    }
-
+    if (savingRoomIds.current.has(roomId)) return;
+    savingRoomIds.current.add(roomId);
     setSavedRoomError("");
-    const now = new Date().toISOString();
-    const roomName = anchorName?.trim();
-    const displayName =
-      roomName && roomName !== "未知" ? roomName : `房间 ${roomId}`;
-    await saveConfig((current) => {
-      const existingRoom = current.savedRooms.find(
-        (room) => room.roomId === roomId,
+    try {
+      const name = normalizeAnchorName(anchorName);
+      if (!name) {
+        const draft: StreamerDialogDraft = {
+          roomId,
+          groupIds: resolveDefaultSaveGroupIds(config, selectedSavedRoomGroupId),
+          roomAliases,
+        };
+        await invoke("open_streamer_dialog_window", { savedRoomId: null, draft });
+        return;
+      }
+      await saveConfig((current) =>
+        saveFollowedRoom(current, {
+          roomId,
+          name,
+          groupIds: resolveDefaultSaveGroupIds(current, selectedSavedRoomGroupId),
+          roomAliases,
+        }),
       );
-      const targetGroupIds = resolveDefaultSaveGroupIds(
-        current,
-        selectedSavedRoomGroupId,
-      );
-      const savedRooms = existingRoom
-        ? current.savedRooms.map((room) =>
-            room.id === existingRoom.id
-              ? {
-                  ...room,
-                  anchorName: roomName || room.anchorName,
-                  displayName: room.displayName || displayName,
-                  updatedAt: now,
-                }
-              : room,
-          )
-        : [
-            {
-              id: createSavedRoomId(),
-              roomId,
-              displayName,
-              anchorName: roomName,
-              groupIds: targetGroupIds,
-              order: nextSavedRoomOrder(current.savedRooms),
-              isEnabled: true,
-              liveState: "unknown" as const,
-              updatedAt: now,
-            },
-            ...current.savedRooms,
-          ];
-
-      return { ...current, savedRooms };
-    });
+    } catch (error) {
+      setSavedRoomError(error instanceof Error ? error.message : String(error));
+    } finally {
+      savingRoomIds.current.delete(roomId);
+    }
   }
 
   async function deleteSavedRoom(savedRoomId: string) {
@@ -353,6 +347,7 @@ export function useSavedRooms({
     savedRoomSearchQuery,
     saveCurrentRoom,
     saveRoom,
+    saveTemporaryRoom,
     saveEditedRoom,
     selectedSavedRoomGroupId,
     setEditingSavedRoom,
@@ -396,13 +391,6 @@ function matchesSavedRoomGroup(room: SavedRoom, selectedGroupId: string) {
     return room.groupIds.length === 0;
   }
   return room.groupIds.includes(selectedGroupId);
-}
-
-function nextSavedRoomOrder(rooms: SavedRoom[]) {
-  if (rooms.length === 0) {
-    return 0;
-  }
-  return Math.min(...rooms.map((room) => room.order)) - 1;
 }
 
 function resolveTargetGroupIds(config: AppConfig, groupIds: string[]) {

@@ -116,9 +116,13 @@ pub(super) fn toggle_overlay_window(app: &AppHandle) -> Result<(), String> {
     let is_visible = window.is_visible().map_err(|error| error.to_string())?;
 
     if is_visible {
+        app.state::<EditModeState>()
+            .set_overlay_should_be_visible(false);
         window.hide().map_err(|error| error.to_string())?;
         tracing::info!(target: "livebell::window", "overlay window hidden from shortcut");
     } else {
+        app.state::<EditModeState>()
+            .set_overlay_should_be_visible(true);
         window.show().map_err(|error| error.to_string())?;
         // 显示后重新应用穿透：快捷键唤出的弹幕层在非编辑模式下同样必须穿透。
         sync_click_through(app)?;
@@ -132,6 +136,8 @@ fn show_overlay_window(app: &AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "main window not found".to_string())?;
+    app.state::<EditModeState>()
+        .set_overlay_should_be_visible(true);
     if !window.is_visible().map_err(|error| error.to_string())? {
         window.show().map_err(|error| error.to_string())?;
         tracing::info!(target: "livebell::window", "overlay window shown when entering edit mode");

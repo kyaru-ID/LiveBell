@@ -2,18 +2,20 @@ mod connect_window;
 mod edit_mode;
 mod home_window;
 mod layout;
+#[cfg(windows)]
+mod overlay_visibility;
 mod send_window;
 mod shortcuts;
-mod streamer_window;
 mod state;
+mod streamer_window;
 
 pub use edit_mode::EditModeChanged;
 pub use layout::WindowLayout;
 pub use shortcuts::ShortcutChanged;
 pub use state::EditModeState;
-pub use streamer_window::StreamerDialogTarget;
+pub use streamer_window::{StreamerDialogOpened, StreamerDialogTarget, StreamerDraft};
 
-use tauri::{App, AppHandle, State};
+use tauri::{App, AppHandle, Manager, State};
 
 use crate::app_config;
 
@@ -40,6 +42,12 @@ pub fn set_click_through(app: &AppHandle, enabled: bool) -> Result<(), String> {
 /// 窗口显示之后重新按当前编辑模式同步鼠标穿透（见 edit_mode::sync_click_through）。
 pub fn sync_click_through(app: &AppHandle) -> Result<(), String> {
     edit_mode::sync_click_through(app)
+}
+
+/// 区分用户主动隐藏和 Windows 改变窗口显示状态，供弹幕层恢复守卫使用。
+pub fn set_overlay_visibility_intent(app: &AppHandle, visible: bool) {
+    app.state::<EditModeState>()
+        .set_overlay_should_be_visible(visible);
 }
 
 #[tauri::command]
@@ -96,8 +104,9 @@ pub fn hide_connect_room_window(app: AppHandle) -> Result<(), String> {
 pub async fn open_streamer_dialog_window(
     app: AppHandle,
     saved_room_id: Option<String>,
+    draft: Option<StreamerDraft>,
 ) -> Result<(), String> {
-    streamer_window::open_streamer_dialog_window(app, saved_room_id).await
+    streamer_window::open_streamer_dialog_window(app, saved_room_id, draft).await
 }
 
 #[tauri::command]
@@ -106,9 +115,7 @@ pub fn hide_streamer_dialog_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn streamer_dialog_target(
-    state: State<'_, StreamerDialogTarget>,
-) -> Option<String> {
+pub fn streamer_dialog_target(state: State<'_, StreamerDialogTarget>) -> StreamerDialogOpened {
     streamer_window::streamer_dialog_target(state)
 }
 
@@ -174,6 +181,8 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             "failed to apply initial click-through to overlay window"
         );
     }
+    #[cfg(windows)]
+    overlay_visibility::start(app.handle().clone());
     let configured_shortcuts = app_config::read_app_config(app.handle())
         .map(|config| config.shortcuts)
         .unwrap_or_else(|error| {

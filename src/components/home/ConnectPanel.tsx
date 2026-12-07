@@ -24,7 +24,7 @@ type LiveRoomCheck = {
 
 type ConnectPanelProps = {
   commandErrors: Record<string, string>;
-  onAddToSaved: (roomId: string) => void | Promise<void>;
+  onAddToSaved: (session: RoomSessionSnapshot) => void | Promise<void>;
   onDisconnectAll: () => void | Promise<void>;
   onDisconnectSession: (sessionId: string) => void | Promise<void>;
   temporarySessions: RoomSessionSnapshot[];
@@ -48,6 +48,7 @@ export function ConnectPanel({
   const [preview, setPreview] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
+  const [savingSessionIds, setSavingSessionIds] = useState(new Set<string>());
   const [videoInput, setVideoInput] = useState("");
   const [videoError, setVideoError] = useState<string | null>(null);
   const [isOpeningVideo, setIsOpeningVideo] = useState(false);
@@ -65,6 +66,21 @@ export function ConnectPanel({
   const activeCount = temporarySessions.filter(
     (session) => isNetworkSessionActive(session.status),
   ).length;
+
+  async function addToSaved(session: RoomSessionSnapshot) {
+    setSavingSessionIds((current) => new Set(current).add(session.sessionId));
+    try {
+      await onAddToSaved(session);
+    } catch (saveError) {
+      setError(String(saveError));
+    } finally {
+      setSavingSessionIds((current) => {
+        const next = new Set(current);
+        next.delete(session.sessionId);
+        return next;
+      });
+    }
+  }
 
   async function connectRoom(requestedRoomId: string) {
     if (isConnecting) {
@@ -260,7 +276,7 @@ export function ConnectPanel({
         </p>
 
         {error ? (
-          <StatusBanner description={error} title="连接失败" tone="danger" />
+          <StatusBanner description={error} title="操作失败" tone="danger" />
         ) : null}
 
         {temporarySessions.length > 0 ? (
@@ -305,10 +321,11 @@ export function ConnectPanel({
                   <div className="flex items-center justify-end gap-2 max-[619px]:col-span-2">
                     <Button
                       aria-label={`加入关注 ${session.requestedRoomId}`}
-                      onClick={() => void onAddToSaved(String(session.requestedRoomId))}
+                      disabled={savingSessionIds.has(session.sessionId)}
+                      onClick={() => void addToSaved(session)}
                       size="sm"
                     >
-                      加入关注
+                      {savingSessionIds.has(session.sessionId) ? "保存中…" : "加入关注"}
                     </Button>
                     <Button
                       aria-label={`断开 ${session.requestedRoomId}`}
