@@ -1,0 +1,80 @@
+.drift-overlay-workspace section.overlay-mock-panel {
+  grid-template-columns: minmax(0, 1fr);
+  width: min(272px, calc(100% - 24px));
+  min-width: 0;
+  max-height: calc(100% - 62px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--drift-ui-overlay-scrollbar) transparent;
+}
+.drift-overlay-workspace section.overlay-mock-panel.is-raised {
+  max-height: calc(100% - 98px);
+}
+.overlay-mock-panel .drift-button {
+  min-height: 27px;
+  padding-inline: 5px;
+  color: var(--drift-ui-ink-soft);
+  background: var(--drift-ui-raised);
+  border-color: var(--drift-ui-border);
+  box-shadow: none;
+}
+.overlay-mock-panel .drift-button:hover:not(:disabled) {
+  background: var(--drift-ui-overlay-button-hover);
+  border-color: var(--drift-ui-border-strong);
+}
+.overlay-mock-panel .drift-button:is([aria-pressed="true"], .bg-drift-primary) {
+  color: var(--drift-ui-signal-text);
+  background: var(--drift-ui-overlay-selected);
+  border-color: var(--drift-ui-signal);
+}
+.overlay-mock-panel :is(input, select, textarea, button):focus-visible {
+  outline: 2px solid var(--drift-ui-signal);
+  outline-offset: 1px;
+}
+.mock-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+  color: var(--drift-ui-ink-soft);
+  font-size: 12px;
+}
+.mock-controls.mock-rate {
+  grid-template-columns: auto minmax(0, 1fr) 45px auto;
+  align-items: center;
+}
+.mock-controls label { display: grid; gap: 3px; min-width: 0; }
+.mock-controls label.mock-inline { display: flex; align-items: center; gap: 5px; }
+.mock-controls input[type="color"] { width: 38px; height: 24px; padding: 0; cursor: pointer; }
+.mock-controls input[type="checkbox"] { accent-color: var(--drift-ui-signal); }
+.mock-controls .mock-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 4px;
+}
+.mock-controls .mock-preview {
+  background: #172535;
+  padding: 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mock-controls [role="alert"] { color: var(--drift-ui-danger); }
+.mock-controls :is(input:not([type="checkbox"], [type="range"], [type="color"]), select, textarea) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  font: inherit;
+  padding: 5px;
+  border: 1px solid var(--drift-ui-border);
+  background: var(--drift-ui-raised);
+  color: var(--drift-ui-ink);
+  border-radius: 6px;
+  resize: vertical;
+}
+.mock-controls input[type="number"] { appearance: textfield; }
+.mock-controls input::-webkit-inner-spin-button { appearance: none; }

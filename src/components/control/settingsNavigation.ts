@@ -8,12 +8,14 @@ import {
   ListFilter,
   MessagesSquare,
   Power,
+  Puzzle,
   type LucideIcon,
 } from "lucide-react";
 
 export type SettingsTab =
   | "room"
   | "account"
+  | "extensions"
   | "notify"
   | "notifications"
   | "display"
@@ -39,6 +41,7 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     label: "连接",
     items: [
       { id: "account", label: "账号", icon: CircleUserRound },
+      { id: "extensions", label: "扩展管理", icon: Puzzle },
     ],
   },
   {

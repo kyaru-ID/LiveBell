@@ -6,10 +6,13 @@ import {
   useRef,
 } from "react";
 import type { VerticalChatItem } from "../types/danmaku";
+import type { AppearanceConfig } from "../types/config";
 import { resolveUsernameColor } from "../utils/usernameColor";
+import { messageHighlightStyle } from "../utils/danmakuAppearance";
 import { DanmakuMessageContent } from "./DanmakuMessageContent";
 
 type VerticalChatOverlayProps = {
+  panel?: Pick<AppearanceConfig, "verticalBorder" | "verticalTopFade" | "verticalBackgroundOpacity">;
   items: VerticalChatItem[];
   onItemsPruned: (itemIds: string[]) => void;
   showEmotes: boolean;
@@ -28,6 +31,7 @@ function messageClassName(item: VerticalChatItem) {
 }
 
 export function VerticalChatOverlay({
+  panel,
   items,
   onItemsPruned,
   showEmotes,
@@ -100,9 +104,16 @@ export function VerticalChatOverlay({
     };
   }, [pruneRowsAboveViewport, scrollToBottom]);
 
+  const transparent = panel?.verticalBackgroundOpacity === 0;
   return (
-    <section aria-label="LiveBell纵向聊天" className="vertical-chat-overlay">
-      <div className="vertical-chat-scroll" ref={scrollRef}>
+    <section aria-label="LiveBell纵向聊天" className="vertical-chat-overlay"
+      style={{
+        borderColor: transparent || panel?.verticalBorder === false ? "transparent" : undefined,
+        boxShadow: transparent ? "none" : undefined,
+      }}
+    >
+      <div className="vertical-chat-scroll" ref={scrollRef}
+        style={{ maskImage: panel?.verticalTopFade === false ? "none" : undefined }}>
         <div className="vertical-chat-flow">
           {items.map((item) => (
             <article
@@ -112,6 +123,7 @@ export function VerticalChatOverlay({
               style={
                 {
                   "--username-color": resolveUsernameColor(item),
+                  ...messageHighlightStyle(item),
                   ...(item.kind === "super_chat"
                     ? {
                         "--super-chat-color":

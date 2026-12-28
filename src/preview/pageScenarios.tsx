@@ -511,6 +511,7 @@ function FilterScenario({
 }
 
 function DiagnosticsScenario() {
+  const [room, setRoom] = useState("123456");
   const [expandedStepKey, setExpandedStepKey] = useState<string | null>(
     "room_init",
   );
@@ -521,7 +522,8 @@ function DiagnosticsScenario() {
       <DiagnosticsSettings
         apiTestError=""
         apiTestSteps={PREVIEW_DIAGNOSTIC_STEPS}
-        draftRoomId="123456"
+        draftRoomId={room}
+        onRoomIdChange={setRoom}
         expandedApiStepKey={expandedStepKey}
         isApiTesting={false}
         mockPanelEnabled={mockPanelEnabled}

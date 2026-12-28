@@ -1,10 +1,15 @@
-import { type CSSProperties } from "react";
+import type { CSSProperties, RefCallback } from "react";
 import type { DanmakuItem } from "../types/danmaku";
+import { messageHighlightStyle } from "../utils/danmakuAppearance";
 import { TRACK_HEIGHT } from "../utils/danmakuRuntime";
 import { resolveUsernameColor } from "../utils/usernameColor";
 import { DanmakuMessageContent } from "./DanmakuMessageContent";
 
+export type DanmakuStart = (id: string, width: number, height: number, elapsed?: number) => void;
+
 type DanmakuTrackProps = {
+  onStart?: DanmakuStart;
+  observe?: RefCallback<HTMLElement>;
   item: DanmakuItem;
   onDone?: (itemId: string) => void;
   showEmotes: boolean;
@@ -15,6 +20,8 @@ type DanmakuTrackProps = {
 export function DanmakuTrack({
   item,
   onDone,
+  onStart,
+  observe,
   showEmotes,
   showUsername,
   trackCount,
@@ -37,12 +44,21 @@ export function DanmakuTrack({
     animationDuration: `${item.duration}s`,
     animationDelay: `${item.delay}s`,
     "--username-color": resolveUsernameColor(item),
+    ...messageHighlightStyle(item),
     ...(isSuperChat ? { "--super-chat-color": superChatColor } : {}),
   } as CSSProperties;
 
   return (
     <div
+      ref={observe}
       className={className}
+      data-render-id={item.id}
+      onAnimationStart={event => {
+        if (event.animationName === "drift-across" && event.target === event.currentTarget) {
+          const node = event.currentTarget;
+          onStart?.(item.id, node.offsetWidth, node.offsetHeight, event.elapsedTime);
+        }
+      }}
       onAnimationEnd={(event) => {
         if (event.animationName === "drift-across") {
           onDone?.(item.id);

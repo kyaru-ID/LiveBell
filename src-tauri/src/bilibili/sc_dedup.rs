@@ -97,6 +97,7 @@ mod tests {
             is_lottery: false,
             timestamp: Some(100),
             gift_name: None,
+            gift_icon: None,
             gift_count: None,
             guard_level: None,
             guard_name: None,

@@ -25,12 +25,10 @@ export function NotifySettings({
 }: NotifySettingsProps) {
   const notification = config.notification;
   const enabledRooms = config.savedRooms.filter((room) => room.isEnabled);
-  const [draftInterval, setDraftInterval] = useState(
-    String(notification.monitorIntervalSeconds),
-  );
-  const [draftDuration, setDraftDuration] = useState(
-    String(notification.notificationDurationSeconds),
-  );
+  const [intervalEdit, setDraftInterval] = useState<string | null>(null);
+  const [durationEdit, setDraftDuration] = useState<string | null>(null);
+  const draftInterval = intervalEdit ?? String(notification.monitorIntervalSeconds);
+  const draftDuration = durationEdit ?? String(notification.notificationDurationSeconds);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isChecking, setIsChecking] = useState(false);
@@ -49,6 +47,8 @@ export function NotifySettings({
     setMessage("正在保存设置…");
     try {
       await onUpdateNotification(patch);
+      if (field === "interval") setDraftInterval(null);
+      if (field === "duration") setDraftDuration(null);
       setMessage(successMessage);
     } catch (saveError) {
       setMessage(null);

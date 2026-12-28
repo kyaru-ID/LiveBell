@@ -100,7 +100,7 @@ pub(super) fn step(
     session: &mut VideoSession,
     elapsed_ms: f64,
     now: Instant,
-) -> (Vec<FetchJob>, Vec<LiveMessage>) {
+) -> (Vec<FetchJob>, Vec<LiveMessage>, usize) {
     let mut wanted = HashSet::new();
     let current = session.segment_of(session.position_ms);
     wanted.insert(current);
@@ -115,6 +115,8 @@ pub(super) fn step(
     if let Some((from, to)) = session.backfill {
         if range_ready(session, from, to) {
             queue_range(session, from, to);
+            // seek 总是清空队列，正式播放的弹幕在回填之后排入。
+            session.pending_backfill = session.pending.len();
             session.backfill = None;
         } else {
             wanted.extend(segments_for(session, from, to));
@@ -184,16 +186,18 @@ pub(super) fn step(
         .map(|failure| failure.error.clone());
 
     // 批次上限只限制吞吐，不丢弃同一毫秒内剩下的消息；片尾也继续排空。
-    let messages = session
+    let messages: Vec<_> = session
         .pending
         .drain(..session.pending.len().min(MAX_BATCH_MESSAGES))
         .collect();
+    let backfilled = session.pending_backfill.min(messages.len());
+    session.pending_backfill -= backfilled;
     if session.finished && session.looping && session.playing && session.pending.is_empty() {
         session.position_ms = 0;
         session.last_emit_ms = 0;
         session.finished = false;
     }
-    (jobs, messages)
+    (jobs, messages, backfilled)
 }
 
 #[cfg(test)]
@@ -235,6 +239,8 @@ mod tests {
             error: None,
             cookie: String::new(),
             pending: Default::default(),
+            pending_backfill: 0,
+            recording_active: false,
         }
     }
     #[test]
@@ -257,6 +263,28 @@ mod tests {
                 .collect::<HashSet<_>>()
                 .len(),
             601
+        );
+    }
+    #[test]
+    fn recording_skips_dense_backfill_but_includes_new_messages_in_the_same_batch() {
+        let mut session = session(8000, 5000);
+        session.backfill = Some((0, 5000));
+        let mut items: Vec<_> = (0..305).map(|id| elem(id, 4950)).collect();
+        items.push(elem(306, 5000));
+        items.push(elem(307, 5150));
+        session.segments.insert(1, items);
+        let now = Instant::now();
+        let (_, first, skip_first) = step(&mut session, 100.0, now);
+        let (_, second, skip_second) = step(&mut session, 100.0, now);
+        assert_eq!(first.len(), 300);
+        assert!(first[skip_first..].is_empty());
+        assert_eq!(second.len(), 7);
+        assert_eq!(
+            second[skip_second..]
+                .iter()
+                .map(|m| m.timestamp.unwrap())
+                .collect::<Vec<_>>(),
+            vec![5000, 5150]
         );
     }
     #[test]

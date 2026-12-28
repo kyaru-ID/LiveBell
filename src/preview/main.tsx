@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import ReactDOM from "react-dom/client";
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { ControlPanel } from "../components/control/ControlPanel";
 import type { AppConfig } from "../types/config";
 import { EMPTY_DANMAKU_RECORDING_STATUS } from "../types/recording";
@@ -15,16 +15,36 @@ import { ThemeScenarioScope } from "./ThemeScenarioScope";
 import "../styles/tailwind.css";
 import "../App.css";
 
+let previewConfig = PREVIEW_CONFIG;
+let recording = EMPTY_DANMAKU_RECORDING_STATUS;
+const chromeExtension = { registration: "missing", files: "absent", folder: "Data/ChromeExtension", version: "1.0.0", backup: null };
+mockWindows("control");
 mockIPC((command, payload) => {
+  if (command === "load_app_config") return previewConfig;
+  if (command === "list_system_fonts") return ["Microsoft YaHei UI", "SimSun", "Segoe UI"];
   if (command === "plugin:app|set_app_theme") return null;
   if (command === "auth_get_status") return { isLoggedIn: false };
   if (command === "get_bilibili_room_sessions") return [];
-  if (command === "get_filter_runtime_status") return { rooms: [] };
-  if (command === "get_danmaku_recording_status") {
-    return EMPTY_DANMAKU_RECORDING_STATUS;
+  if (command === "chrome_rooms") return { rooms: [], following: false };
+  if (command === "chrome_management") {
+    const { action } = payload as { action: string };
+    if (action === "register") chromeExtension.registration = "ready";
+    if (action === "unregister") chromeExtension.registration = "missing";
+    if (action === "updateFiles") chromeExtension.files = "ready";
+    return { ...chromeExtension };
   }
+  if (command === "get_filter_runtime_status") return { rooms: [] };
+  if (command === "set_danmaku_recording_enabled") {
+    const { enabled } = payload as { enabled: boolean };
+    recording = { ...recording, enabled, state: enabled ? "waiting" : "disabled" };
+  }
+  if (["get_danmaku_recording_status", "set_danmaku_recording_enabled", "retry_danmaku_recording"].includes(command)) {
+    return recording;
+  }
+  if (command === "open_danmaku_record_dir") return null;
   if (command === "save_app_config") {
-    return (payload as { config: AppConfig }).config;
+    previewConfig = (payload as { config: AppConfig }).config;
+    return previewConfig;
   }
   if (command === "get_app_version") return { version: "0.8.0" };
   if (
@@ -38,7 +58,7 @@ mockIPC((command, payload) => {
     return "drift-diagnostics-preview.txt";
   }
   throw new Error(`Preview does not mock command: ${command}`);
-});
+}, { shouldMockEvents: true });
 
 function ControlPanelPreview() {
   const [config, setConfig] = useState(PREVIEW_CONFIG);

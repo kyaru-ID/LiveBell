@@ -8,11 +8,10 @@ import {
   type SetStateAction,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { HistoryMessage } from "../components/DanmakuHistoryDrawer";
-import {
-  generateMockBatch,
-  generateMockMessage,
-} from "../data/mockDanmaku";
+import { HistoryBuffer, type HistoryFeed, type HistoryMessage } from "../utils/danmakuHistory";
+import { RenderPerformance, type RenderLoad } from "../utils/renderPerformance";
+import { createDanmakuMeasure } from "../utils/danmakuMeasure";
+import { useMockDanmaku } from "./useMockDanmaku";
 import type { AppConfig } from "../types/config";
 import type {
   DanmakuItem,
@@ -31,19 +30,19 @@ import type { VerticalFlowStatus } from "../types/verticalFlow";
 import {
   calcDensityLimits,
   DANMAKU_FLUSH_INTERVAL_MS,
-  ensureLaneAvailability,
-  estimateMessageWidth,
-  findAvailableTrack,
+  createLiveMotion,
+  nextLiveTrack,
+  trackReadyTimes,
+  TRACK_HEIGHT,
+  type LiveFlight,
   isProtectedMessage,
   isMessageTypeVisible,
-  laneCooldownMs,
   MAX_PENDING_QUEUE,
   MAX_REQUEUE_LATENCY_MS,
-  MAX_REQUEUE_ROUNDS,
-  resolveMessageDuration,
 } from "../utils/danmakuRuntime";
 import {
   appendScopedStats,
+  updateScopedOnline,
   buildScopedStatsSnapshots,
   createEmptyScopedStatsSnapshots,
   createScopedStatsState,
@@ -53,7 +52,6 @@ import {
 import { applyFilterConfig } from "../utils/filterRules";
 import { useVerticalChatRuntime } from "./useVerticalChatRuntime";
 
-const HISTORY_MAX = 300;
 const STATS_REFRESH_INTERVAL_MS = 1000;
 const ROOM_SOURCE_COLOR_COUNT = 5;
 /**
@@ -61,8 +59,6 @@ const ROOM_SOURCE_COLOR_COUNT = 5;
  * 用负的动画延迟让它直接出现在屏幕中段。正常播放时两者相差不到一个 tick。
  */
 const VIDEO_BACKFILL_THRESHOLD_MS = 300;
-/** 回填弹幕已经在滚动中，只需要一个很短的轨道冷却，别把它们挤到下一轮。 */
-const VIDEO_BACKFILL_LANE_COOLDOWN_MS = 200;
 
 type SourcedLiveMessage = LiveMessage &
   Pick<
@@ -133,16 +129,11 @@ function sourceColorMapsEqual(
   return true;
 }
 
-export type MockState = {
-  active: boolean;
-  rate: number;
-  totalGenerated: number;
-};
-
 type UseDanmakuRuntimeParams = {
   config: AppConfig;
   roomSessions: RoomSessionSnapshot[];
   roomSessionsReady?: boolean;
+  onlineBySession?: ReadonlyMap<string, { roomId: number; online: number }>;
   /** 视频弹幕会话进行中：它没有直播间会话，但同样需要跑渲染循环。 */
   videoActive?: boolean;
   /** 视频暂停中：不再从队列取新弹幕（屏幕上的弹幕由 CSS 动画冻结）。 */
@@ -155,14 +146,17 @@ type UseDanmakuRuntimeParams = {
   windowLabel: string;
 };
 
-export type UseDanmakuRuntimeResult = {
+export type UseDanmakuRuntimeResult = ReturnType<typeof useMockDanmaku> & {
+  mockEnabled: boolean;
   clearLiveMessageState: () => void;
   enqueueLiveBatch: (batch: DanmakuRoomBatch) => void;
-  handleMockRateChange: (rate: number) => void;
   historySnapshot: HistoryMessage[];
+  historyFeed: HistoryFeed;
+  metrics: RenderPerformance;
+  readRenderLoad: () => RenderLoad;
+  startDanmakuItem: (id: string, width: number, height: number, elapsed?: number) => void;
   items: DanmakuItem[];
   messageFlow: AppConfig["appearance"]["messageFlow"];
-  mock: MockState;
   pruneVerticalItems: (itemIds: string[]) => void;
   removeDanmakuItem: (itemId: string) => void;
   roomSources: RoomSourceOption[];
@@ -171,11 +165,8 @@ export type UseDanmakuRuntimeResult = {
   setShowHistory: Dispatch<SetStateAction<boolean>>;
   showHistory: boolean;
   showStats: boolean;
-  startMockDanmaku: () => void;
   statsSnapshot: DanmakuStatsSnapshot;
   statsSnapshots: ScopedStatsSnapshots;
-  stopMockDanmaku: () => void;
-  triggerMockBurst: () => void;
   verticalFlowStatus: VerticalFlowStatus;
   verticalItems: VerticalChatItem[];
 };
@@ -184,6 +175,7 @@ export function useDanmakuRuntime({
   config,
   roomSessions,
   roomSessionsReady = true,
+  onlineBySession,
   videoActive = false,
   videoPaused = false,
   videoPositionMs = 0,
@@ -196,7 +188,9 @@ export function useDanmakuRuntime({
   const liveItemsRef = useRef<DanmakuItem[]>([]);
   const pendingMessagesRef = useRef<QueuedLiveMessage[]>([]);
   const priorityMessagesRef = useRef<QueuedLiveMessage[]>([]);
-  const laneAvailableAtRef = useRef<number[]>([]);
+  const flights = useRef(new Map<string, LiveFlight>());
+  const [metrics] = useState(() => new RenderPerformance());
+  const measure = useMemo(() => createDanmakuMeasure(config.appearance.fontFamily), [config.appearance.fontFamily]);
   const sessionsRef = useRef(new Map<string, RoomSessionSnapshot>());
   const sourceColorIndexBySessionRef = useRef(new Map<string, number>());
   const sourceColorOrderRef = useRef<number[] | null>(null);
@@ -214,10 +208,8 @@ export function useDanmakuRuntime({
   const roomSourcesRef = useRef(new Map<number, RoomSourceOption>());
   const displaySequenceRef = useRef(0);
   const sequenceRef = useRef(0);
-  const historyRef = useRef<HistoryMessage[]>([]);
-  const scopedStatsStateRef = useRef(createScopedStatsState(Date.now()));
-  const statsDirtyRef = useRef(false);
-  const [historySnapshot, setHistorySnapshot] = useState<HistoryMessage[]>([]);
+  const [history] = useState(() => new HistoryBuffer());
+  const [scopedStatsStateRef] = useState(() => ({ current: createScopedStatsState(Date.now()) }));
   const [roomSources, setRoomSources] = useState<RoomSourceOption[]>([]);
   // 会话 → 来源色号：同接徽章的圆点要和弹幕来源标签同一个颜色。
   const [sourceColorBySession, setSourceColorBySession] = useState<
@@ -228,32 +220,28 @@ export function useDanmakuRuntime({
   );
   const [showHistory, setShowHistory] = useState(false);
   const [showStats, setShowStats] = useState(false);
-  const showHistoryRef = useRef(showHistory);
-  const [mock, setMock] = useState<MockState>({
-    active: false,
-    rate: 50,
-    totalGenerated: 0,
-  });
-  showHistoryRef.current = showHistory;
+  const mockEnabled = windowLabel === "main" && config.mockPanelEnabled && !videoActive &&
+    !roomSessions.some(session => isNetworkSessionActive(session.status));
+  const simulation = useMockDanmaku(mockEnabled, acceptMessages, clearLiveMessageState, clearDisplay);
 
   const densityLimits = useMemo(
     () => calcDensityLimits(config.appearance.density, trackCount),
     [config.appearance.density, trackCount],
   );
   // 直播会话或视频弹幕会话，任意一个在跑就要继续渲染弹幕。
-  const hasLiveSource =
-    videoActive ||
-    roomSessions.some(
-      (session) =>
-        session.status === "connected" || session.status === "reconnecting",
-    );
+  const hasLiveRoom = roomSessions.some(
+    (session) => session.status === "connected" || session.status === "reconnecting",
+  );
+  const hasLiveSource = videoActive || hasLiveRoom;
   const items = liveItems;
   const messageFlow = config.appearance.messageFlow;
   const verticalRuntime = useVerticalChatRuntime({
+    metrics,
+    videoPaused,
     active:
       windowLabel === "main" &&
       messageFlow === "vertical" &&
-      (hasLiveSource || mock.active),
+      (hasLiveSource || mockEnabled),
     density: config.appearance.density,
     policy: config.appearance.verticalOverflowPolicy,
   });
@@ -262,7 +250,7 @@ export function useDanmakuRuntime({
   function clearHorizontalDisplayState() {
     pendingMessagesRef.current = [];
     priorityMessagesRef.current = [];
-    laneAvailableAtRef.current = [];
+    flights.current.clear();
     sequenceRef.current = 0;
     liveItemsRef.current = [];
     setLiveItems([]);
@@ -276,8 +264,9 @@ export function useDanmakuRuntime({
       pendingMessagesRef.current.filter(keepBackfill);
     priorityMessagesRef.current =
       priorityMessagesRef.current.filter(keepBackfill);
-    laneAvailableAtRef.current = [];
-    sequenceRef.current = 0;
+    for (const item of liveItemsRef.current) {
+      if (item.isVideo && !item.videoOffsetMs) flights.current.delete(item.id);
+    }
     const keptItems = liveItemsRef.current.filter(
       (item) => !item.isVideo || (item.videoOffsetMs ?? 0) > 0,
     );
@@ -285,25 +274,29 @@ export function useDanmakuRuntime({
     setLiveItems(keptItems);
   }
 
-  function clearLiveMessageState() {
+  function clearDisplay() {
     clearHorizontalDisplayState();
     verticalRuntime.clear();
+  }
+
+  function clearLiveMessageState() {
+    clearDisplay();
     pausedRulesBySessionRef.current.clear();
     roomSourcesRef.current = new Map();
-    historyRef.current = [];
+    history.clear();
     resetStats();
-    setHistorySnapshot([]);
     setRoomSources([]);
   }
 
   function resetStats() {
     const now = Date.now();
     scopedStatsStateRef.current = createScopedStatsState(now);
-    statsDirtyRef.current = false;
     setStatsSnapshots(createEmptyScopedStatsSnapshots(now));
   }
 
   function filterMessages(messages: SourcedLiveMessage[]) {
+    const counts = metrics.pipeline;
+    counts.received += messages.length;
     const accepted: QueuedLiveMessage[] = [];
     const newlyPausedRuleIdsBySession = new Map<
       string,
@@ -314,6 +307,7 @@ export function useDanmakuRuntime({
     for (const message of messages) {
       const currentConfig = configRef.current;
       if (!isMessageTypeVisible(message, currentConfig)) {
+        counts.byType++;
         continue;
       }
 
@@ -322,6 +316,7 @@ export function useDanmakuRuntime({
         : new Set<string>();
       const decision = applyFilterConfig(message, currentConfig.filter, {
         pausedFanMedalRuleIds,
+        counts,
       });
       for (const ruleId of decision.pauseFanMedalRuleIds) {
         if (
@@ -353,6 +348,7 @@ export function useDanmakuRuntime({
         attempts: 0,
         followedUser: decision.followedUser,
         highlighted: decision.highlighted,
+        highlight: decision.highlight,
         queuedAt: now,
       });
     }
@@ -367,49 +363,25 @@ export function useDanmakuRuntime({
       });
     }
 
+    counts.accepted += accepted.length;
     return accepted;
   }
 
-  function pushToHistory(messages: QueuedLiveMessage[]) {
-    for (const msg of messages) {
-      historyRef.current.push({
-        id: msg.id,
-        kind: msg.kind,
-        sourceAnchorName: msg.sourceAnchorName,
-        sourceFanMedalName: msg.sourceFanMedalName,
-        sourceRoomId: msg.sourceRoomId,
-        user: msg.user,
-        text: msg.text,
-        timestamp: Date.now(),
-      });
-    }
-    if (historyRef.current.length > HISTORY_MAX) {
-      historyRef.current.splice(
-        0,
-        historyRef.current.length - HISTORY_MAX,
-      );
-    }
-    if (showHistoryRef.current) {
-      setHistorySnapshot([...historyRef.current]);
-    }
+  function recordMessages(messages: QueuedLiveMessage[]) {
+    // 历史和趋势共用一个接收时间，分钟交界处也能由图表定位到原消息。
+    const timestamp = Date.now();
+    appendScopedStats(scopedStatsStateRef.current, messages, timestamp);
+    history.append(messages.map(msg => ({
+      id: msg.id, kind: msg.kind, sourceAnchorName: msg.sourceAnchorName, isVideo: msg.isVideo,
+      sourceFanMedalName: msg.sourceFanMedalName, sourceRoomId: msg.sourceRoomId,
+      user: msg.user, senderUid: msg.senderUid, text: msg.text, timestamp,
+      giftCount: msg.giftCount, giftName: msg.giftName, guardLevel: msg.guardLevel,
+      superChatPrice: msg.superChatPrice,
+    })));
   }
 
-  function pushToStats(messages: QueuedLiveMessage[]) {
-    if (messages.length === 0) {
-      return;
-    }
-
-    appendScopedStats(scopedStatsStateRef.current, messages);
-    statsDirtyRef.current = true;
-  }
-
-  function refreshStatsSnapshot(force = false) {
-    if (!force && !statsDirtyRef.current) {
-      return;
-    }
-
+  function refreshStatsSnapshot() {
     setStatsSnapshots(buildScopedStatsSnapshots(scopedStatsStateRef.current));
-    statsDirtyRef.current = false;
   }
 
   function registerRoomSources(messages: QueuedLiveMessage[]) {
@@ -455,14 +427,18 @@ export function useDanmakuRuntime({
   function trimPendingMessages() {
     const excess = pendingMessagesRef.current.length - MAX_PENDING_QUEUE;
     if (excess > 0) {
+      metrics.drop(excess);
       pendingMessagesRef.current.splice(0, excess);
     }
   }
 
   function dropExpiredPendingMessages(now: number) {
+    const prior = pendingMessagesRef.current.length;
+    if (!prior) return;
     pendingMessagesRef.current = pendingMessagesRef.current.filter(
       (message) => (videoPaused && message.isVideo) || now - message.queuedAt < MAX_REQUEUE_LATENCY_MS,
     );
+    metrics.drop(prior - pendingMessagesRef.current.length);
   }
 
   function takePendingMessages(limit: number) {
@@ -595,37 +571,50 @@ export function useDanmakuRuntime({
     }
 
     registerRoomSources(displayMessages);
-    pushToHistory(displayMessages);
-    pushToStats(displayMessages);
+    recordMessages(displayMessages);
+    metrics.receive(displayMessages.length);
     routeToDisplayScheduler(displayMessages);
   }
 
+  function readRenderLoad(): RenderLoad {
+    if (messageFlow === "vertical") {
+      return {
+        visible: verticalItems.length, pending: verticalRuntime.status.backlog, available: null,
+        multiplier: verticalRuntime.status.speedMultiplier, waitingMs: verticalRuntime.waitingMs(),
+      };
+    }
+    const now = Date.now();
+    const { fontSize, scrollDuration } = configRef.current.appearance;
+    const motion = createLiveMotion(window.innerWidth, 12 * fontSize, fontSize, scrollDuration);
+    const tracks = trackReadyTimes(flights.current.values(), trackCount, motion, now);
+    return {
+      visible: liveItemsRef.current.length,
+      pending: pendingMessagesRef.current.length + priorityMessagesRef.current.length,
+      available: tracks.filter(at => at <= now).length,
+    };
+  }
+
+  // 以 CSS 动画实际开始、浏览器布局后的尺寸更新预占信息。
+  function startDanmakuItem(id: string, width: number, height: number, elapsed?: number) {
+    const flight = flights.current.get(id);
+    if (!flight) return;
+    const item = liveItemsRef.current.find(value => value.id === id);
+    if (!item) return;
+    if (elapsed !== undefined) {
+      const now = Date.now();
+      flight.startedAt = now - elapsed * 1000;
+      metrics.start(now - flight.queuedAt);
+    }
+    flight.right = window.innerWidth + 32 + width;
+    flight.speed = (flight.right + 32) / item.duration;
+    flight.span = Math.max(1, Math.ceil(height / TRACK_HEIGHT));
+  }
+
   function removeDanmakuItem(itemId: string) {
+    flights.current.delete(itemId);
     const nextItems = liveItemsRef.current.filter((item) => item.id !== itemId);
     liveItemsRef.current = nextItems;
     setLiveItems(nextItems);
-  }
-
-  function startMockDanmaku() {
-    setMock((prev) => ({ ...prev, active: true }));
-  }
-
-  function stopMockDanmaku() {
-    setMock((prev) => ({ ...prev, active: false }));
-    clearLiveMessageState();
-  }
-
-  function handleMockRateChange(rate: number) {
-    setMock((prev) => ({ ...prev, rate }));
-  }
-
-  function triggerMockBurst() {
-    const batch = generateMockBatch(80);
-    acceptMessages(batch);
-    setMock((prev) => ({
-      ...prev,
-      totalGenerated: prev.totalGenerated + batch.length,
-    }));
   }
 
   useLayoutEffect(() => {
@@ -675,6 +664,16 @@ export function useDanmakuRuntime({
     }
   }, [roomSessions, roomSessionsReady]);
 
+  useLayoutEffect(() => {
+    if (!onlineBySession) return;
+    updateScopedOnline(scopedStatsStateRef.current, roomSessions.flatMap(session => {
+      if (!isSourceActive(session.status) || session.roomId == null) return [];
+      const entry = onlineBySession.get(session.sessionId);
+      const count = entry?.roomId === session.roomId ? entry.online : null;
+      return [{ roomId: session.roomId, count, label: session.anchorName ?? undefined }];
+    }));
+  }, [roomSessions, onlineBySession]);
+
   const previousMessageFlowRef = useRef(messageFlow);
   useLayoutEffect(() => {
     if (previousMessageFlowRef.current === messageFlow) {
@@ -690,10 +689,19 @@ export function useDanmakuRuntime({
     const now = Date.now();
     if (videoPaused) {
       videoPauseStartedRef.current ??= now;
+      for (const flight of flights.current.values()) {
+        if (flight.video) flight.paused = true;
+      }
     } else if (videoPauseStartedRef.current !== null) {
       const elapsed = now - videoPauseStartedRef.current;
       for (const message of [...pendingMessagesRef.current, ...priorityMessagesRef.current]) {
-        if (message.isVideo) message.queuedAt += elapsed;
+        if (message.isVideo) message.queuedAt = Math.min(now, message.queuedAt + elapsed);
+      }
+      for (const flight of flights.current.values()) {
+        if (flight.video) {
+          flight.startedAt += elapsed;
+          flight.paused = false;
+        }
       }
       videoPauseStartedRef.current = null;
     }
@@ -712,15 +720,12 @@ export function useDanmakuRuntime({
     if (
       windowLabel !== "main" ||
       messageFlow !== "horizontal" ||
-      (!hasLiveSource && !mock.active)
+      (!hasLiveSource && !mockEnabled)
     ) {
       return;
     }
 
-    ensureLaneAvailability(laneAvailableAtRef.current, trackCount);
-
     const interval = window.setInterval(() => {
-      ensureLaneAvailability(laneAvailableAtRef.current, trackCount);
       const now = Date.now();
       dropExpiredPendingMessages(now);
 
@@ -748,59 +753,49 @@ export function useDanmakuRuntime({
         const videoOffsetMs = message.videoOffsetMs ?? 0;
         const isBackfill = videoOffsetMs > 0;
 
-        const duration = resolveMessageDuration(
-          message,
-          config.appearance.scrollDuration,
-          sequence,
-        );
-        const messageNow = Date.now();
-        // 回填弹幕已经滚了一段，按轮转分配轨道，不吃「轨道冷却」那一套。
-        const track = isBackfill
-          ? sequence % trackCount
-          : findAvailableTrack(laneAvailableAtRef.current, messageNow);
-        if (track === null) {
-          if (
-            isProtectedMessage(message) ||
-            (message.attempts < MAX_REQUEUE_ROUNDS &&
-              messageNow - message.queuedAt < MAX_REQUEUE_LATENCY_MS)
-          ) {
-            delayedMessages.push({
-              ...message,
-              attempts: message.attempts + 1,
-            });
-          }
+        const appearance = configRef.current.appearance;
+        const { width, span } = measure(message, appearance, configRef.current.messageDisplay.showEmotes);
+        const { fontSize, scrollDuration } = appearance;
+        const motion = createLiveMotion(window.innerWidth, width, fontSize, scrollDuration,
+          message.kind === "super_chat" ? message.superChatPrice ?? 0 : undefined);
+        // 回填在过去的时间点进入，同样避开已有直播弹幕，不清空直播轨道。
+        const entryAt = now - videoOffsetMs;
+        // 同屏时为直播留一条轨道，避免暂停中的视频占满全部轨道。
+        const reserve = message.isVideo && hasLiveRoom ? 1 : 0;
+        const plan = nextLiveTrack(flights.current.values(), trackCount, motion, entryAt, sequence, span, reserve);
+        if (plan.at > entryAt || plan.track < 0) {
+          delayedMessages.push(message);
           continue;
         }
-
+        const id = `${message.id}-${sequence}`;
+        const { track } = plan;
+        flights.current.set(id, {
+          track, span, startedAt: entryAt, queuedAt: message.queuedAt, video: !!message.isVideo,
+          right: motion.startX + width, speed: motion.speed,
+        });
         sequenceRef.current += 1;
-        const width = estimateMessageWidth(
-          message,
-          config.appearance.fontSize,
-          config.appearance.showUsername,
-          config.messageDisplay.showEmotes,
-          config.appearance.emoteScale,
-        );
-        laneAvailableAtRef.current[track] = isBackfill
-          ? messageNow + VIDEO_BACKFILL_LANE_COOLDOWN_MS
-          : messageNow + laneCooldownMs(width, duration);
 
         nextItems.push({
-          id: `${message.id}-${sequence}`,
+          id,
           kind: message.kind,
           isVideo: message.isVideo,
           sourceLabel: message.sourceLabel,
           sourceColorIndex: message.sourceColorIndex,
           user: message.user,
           text: message.text,
+          textColor: message.textColor,
           segments: message.segments,
           currentRoomFanMedalLevel: message.currentRoomFanMedalLevel,
           track,
-          duration,
+          duration: motion.duration,
           delay: isBackfill ? -videoOffsetMs / 1000 : 0,
           videoOffsetMs: isBackfill ? videoOffsetMs : undefined,
-          createdAt: messageNow,
+          createdAt: now,
           followedUser: message.followedUser,
           highlighted: message.highlighted,
+          highlight: message.highlight,
+          giftIcon: message.giftIcon,
+          guardLevel: message.guardLevel,
           isSelf: message.isSelf,
           superChatPrice: message.superChatPrice,
           superChatDuration: message.superChatDuration,
@@ -813,19 +808,12 @@ export function useDanmakuRuntime({
       }
 
       if (nextItems.length === 0) {
-        if (showHistory) {
-          setHistorySnapshot([...historyRef.current]);
-        }
         return;
       }
 
       const nextLiveItems = liveItemsRef.current.concat(nextItems);
       liveItemsRef.current = nextLiveItems;
       setLiveItems(nextLiveItems);
-
-      if (showHistory) {
-        setHistorySnapshot([...historyRef.current]);
-      }
     }, DANMAKU_FLUSH_INTERVAL_MS);
 
     return () => window.clearInterval(interval);
@@ -835,72 +823,42 @@ export function useDanmakuRuntime({
     config.appearance.showUsername,
     config.messageDisplay.showEmotes,
     densityLimits,
-    showHistory,
+    measure,
+    metrics,
     trackCount,
     windowLabel,
     messageFlow,
     hasLiveSource,
-    mock.active,
+    hasLiveRoom,
+    mockEnabled,
     videoPaused,
   ]);
-
-  useEffect(() => {
-    if (hasLiveSource && mock.active) {
-      setMock((prev) => ({ ...prev, active: false }));
-      clearLiveMessageState();
-    }
-  }, [hasLiveSource, mock.active]);
-
-  useEffect(() => {
-    if (showHistory) {
-      setHistorySnapshot([...historyRef.current]);
-    }
-  }, [showHistory]);
-
-  useEffect(() => {
-    if (showStats) {
-      refreshStatsSnapshot(true);
-    }
-  }, [showStats]);
 
   useEffect(() => {
     if (windowLabel !== "main" || !showStats) {
       return;
     }
-
-    const timer = window.setInterval(() => {
-      refreshStatsSnapshot(true);
-    }, STATS_REFRESH_INTERVAL_MS);
+    refreshStatsSnapshot();
+    const timer = window.setInterval(refreshStatsSnapshot, STATS_REFRESH_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
   }, [showStats, windowLabel]);
 
-  useEffect(() => {
-    if (windowLabel !== "main" || !mock.active) {
-      return;
-    }
-
-    const intervalMs = Math.max(5, Math.floor(1000 / mock.rate));
-    const timer = window.setInterval(() => {
-      const message = generateMockMessage();
-      acceptMessages([message]);
-      setMock((prev) => ({
-        ...prev,
-        totalGenerated: prev.totalGenerated + 1,
-      }));
-    }, intervalMs);
-
-    return () => window.clearInterval(timer);
-  }, [mock.active, mock.rate, windowLabel]);
-
   return {
+    ...simulation,
+    mockEnabled,
     clearLiveMessageState,
     enqueueLiveBatch,
-    handleMockRateChange,
-    historySnapshot,
+    historyFeed: history.subscribe,
+    // 保留旧调用方的短快照；历史和统计抽屉通过订阅仅读取当前可见窗口。
+    get historySnapshot() {
+      return showHistory ? history.read({ query: "", roomId: "all", anchor: null }, 300).messages : [];
+    },
+    metrics,
+    readRenderLoad,
+    startDanmakuItem,
     items,
     messageFlow,
-    mock,
     pruneVerticalItems: verticalRuntime.prune,
     removeDanmakuItem,
     roomSources,
@@ -909,11 +867,8 @@ export function useDanmakuRuntime({
     showHistory,
     showStats,
     sourceColorBySession,
-    startMockDanmaku,
     statsSnapshot: statsSnapshots.all,
     statsSnapshots,
-    stopMockDanmaku,
-    triggerMockBurst,
     verticalFlowStatus: verticalRuntime.status,
     verticalItems,
   };

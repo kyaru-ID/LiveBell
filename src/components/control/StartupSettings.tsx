@@ -41,7 +41,7 @@ export function StartupSettings({
         <SettingsRow
           control={
             <DataValue>
-              {autoStartEnabled ? "已写入启动项" : "未设置启动项"}
+              {isAutoStartBusy ? "正在同步…" : autoStartError ? "状态待确认" : autoStartEnabled ? "已写入启动项" : "未设置启动项"}
             </DataValue>
           }
           description="位置：HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"

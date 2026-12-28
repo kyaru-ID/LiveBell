@@ -1,10 +1,14 @@
-import { BarChart3, Check, History } from "lucide-react";
+import { Activity, BarChart3, Beaker, Check, History } from "lucide-react";
 import { classNames } from "../utils/classNames";
 import { Button, Tooltip, TooltipProvider } from "./ui";
 
 type OverlayControlDockProps = {
   drawerOpen: boolean;
+  showPerformance?: boolean;
+  onTogglePerformance?: () => void;
   mockActive: boolean | null;
+  mockExpanded?: boolean;
+  onToggleMock?: () => void;
   onExit: () => void;
   onToggleHistory: () => void;
   onToggleStats: () => void;
@@ -32,21 +36,16 @@ export function OverlayControlDock(props: OverlayControlDockProps) {
         </span>
         <span className="min-w-0 flex-1" />
         {props.mockActive !== null ? (
-          <span
-            className="drift-theme-transition overlay-mock-status flex shrink-0 items-center gap-1 whitespace-nowrap text-[10px] text-[var(--drift-ui-overlay-auxiliary)]"
-            data-active={props.mockActive}
-          >
-            <span
-              aria-hidden="true"
-              className={classNames(
-                "drift-theme-transition overlay-status-dot size-1.5 shrink-0 rounded-full",
-                props.mockActive
-                  ? "bg-[var(--drift-ui-success)]"
-                  : "bg-[var(--drift-ui-disabled)]",
-              )}
-            />
-            Mock · {props.mockActive ? "运行中" : "已停止"}
-          </span>
+          <Tooltip content={props.mockExpanded ? "收起模拟控制" : "展开模拟控制"}>
+            <Button aria-label="模拟弹幕" aria-expanded={props.mockExpanded}
+              onClick={props.onToggleMock} className={DOCK_BUTTON_CLASS} size="sm" variant="ghost">
+              <Beaker aria-hidden="true" size={13}
+                className={props.mockActive ? "text-[var(--drift-ui-success)]" : undefined} />
+              <span className="overlay-mock-status whitespace-nowrap text-[10px]">
+                Mock · {props.mockActive ? "运行中" : "已停止"}
+              </span>
+            </Button>
+          </Tooltip>
         ) : null}
         <Tooltip content="弹幕历史">
           <Button
@@ -84,6 +83,23 @@ export function OverlayControlDock(props: OverlayControlDockProps) {
             <span>弹幕统计</span>
           </Button>
         </Tooltip>
+        {props.onTogglePerformance && (
+          <Tooltip content="渲染性能">
+            <Button
+              active={props.showPerformance}
+              aria-label="渲染性能"
+              aria-pressed={props.showPerformance}
+              className={classNames(DOCK_BUTTON_CLASS, props.showPerformance &&
+                "!border-[var(--drift-ui-signal)] !bg-[var(--drift-ui-overlay-selected)] !text-[var(--drift-ui-signal-text)]")}
+              onClick={props.onTogglePerformance}
+              size="sm"
+              variant="ghost"
+            >
+              <Activity aria-hidden="true" size={13} />
+              <span>性能</span>
+            </Button>
+          </Tooltip>
+        )}
         <Tooltip content="完成编辑">
           <Button
             aria-label="完成编辑"

@@ -1,6 +1,6 @@
 [package]
 name = "livebell"
-version = "2.2.3"
+version = "2.3.0"
 description = "LiveBell - 主播开播提醒与弹幕悬浮窗"
 authors = ["kyaru"]
 edition = "2021"
@@ -30,7 +30,7 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "time", "sync", "fs", "io-util"] }
+tokio = { version = "1", features = ["macros", "time", "sync", "fs", "io-util", "net", "rt-multi-thread", "io-std"] }
 chrono = { version = "0.4", features = ["clock"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
@@ -60,6 +60,8 @@ windows = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg = "0.55"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_System_Threading"] }
+tempfile = "3"
 
-[dev-dependencies]
+[target.'cfg(not(windows))'.dev-dependencies]
 tempfile = "3"

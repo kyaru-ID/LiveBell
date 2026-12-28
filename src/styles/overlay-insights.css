@@ -1,0 +1,104 @@
+/* 抽屉在窄窗口让出模式切换栏；宽窗口增加统计图与历史正文的可用宽度。 */
+@media (min-width: 560px) {
+  .drift-overlay-workspace .overlay-drawer:is(.overlay-stats-drawer, .overlay-history-drawer) {
+    width: clamp(296px, calc(100% - 300px), 392px);
+  }
+}
+.drift-overlay-workspace section.overlay-mock-panel.is-collapsed { display: none; }
+.drift-overlay-workspace .overlay-narrow-rail { overflow-x: hidden; }
+.drift-overlay-workspace .overlay-narrow-rail button { width: 100%; min-width: 0; }
+.drift-overlay-workspace:has(.overlay-drawer) .overlay-drag-label { visibility: hidden; }
+/* 抽屉占住右侧时，进度条不能拦截搜索、滚动或切换页签。 */
+@media (max-width: 999px) {
+  .is-edit-mode:has(.overlay-drawer) .video-progress-bar { visibility: hidden; }
+}
+@media (min-width: 1000px) {
+  .is-edit-mode:has(.overlay-drawer) .video-progress-bar { right: 402px; }
+}
+.video-progress-bar .video-options { max-width: min(55%, 520px); }
+@media (max-width: 559px) {
+  .is-edit-mode .video-progress-bar { height: 64px; flex-direction: column; gap: 0; }
+  .video-progress-bar > div { width: 100%; }
+  .video-progress-bar .video-options { max-width: 100%; justify-content: end; }
+  .video-progress-bar .video-options .drift-button { padding-inline: 6px; }
+  .drift-overlay-workspace section.overlay-mock-panel.is-raised {
+    bottom: 116px; max-height: calc(100% - 126px); padding-block: 4px;
+  }
+  .overlay-mock-panel.is-raised header { display: none; }
+}
+@media (min-width: 560px) and (max-width: 599px) {
+  .drift-overlay-workspace section.overlay-covered-on-narrow { width: calc(100% - 320px); }
+}
+.drift-overlay-workspace .overlay-drawer.overlay-history-drawer {
+  grid-template: auto auto minmax(0, 1fr) / minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.drift-overlay-workspace .overlay-drawer.overlay-history-drawer :is(select, input) {
+  min-width: 0;
+  width: 100%;
+}
+.overlay-drawer :is(.drift-input, .drift-select) {
+  background: var(--drift-ui-overlay-surface);
+  color: var(--drift-ui-ink);
+  border-color: var(--drift-ui-border);
+}
+.overlay-drawer :is(.drift-input, .drift-select):disabled { opacity: .6; }
+.overlay-drawer .drift-button { box-shadow: none; color: var(--drift-ui-muted); }
+.overlay-drawer .drift-button:hover:not(:disabled) {
+  background: var(--drift-ui-overlay-control-hover);
+  color: var(--drift-ui-ink);
+}
+.overlay-drawer :is(.drift-input, .drift-select, .drift-button):focus-visible {
+  outline: 2px solid var(--drift-ui-signal);
+  outline-offset: -2px;
+}
+.overlay-history-drawer:has(.overlay-sender-actions) > :is(input, select) { display: none; }
+.overlay-sender-actions {
+  grid-area: 2 / 1 / 4 / -1;
+  min-height: 0;
+  overflow-y: auto;
+  color: var(--drift-ui-ink-soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.overlay-sender-actions .bg-drift-danger-bg {
+  background: var(--drift-ui-danger-soft);
+  color: var(--drift-ui-danger);
+  border-color: var(--drift-ui-danger-border);
+}
+.overlay-sender-actions .bg-drift-primary {
+  background: var(--drift-ui-followed-soft);
+  color: var(--drift-ui-followed);
+  border-color: var(--drift-ui-followed-border);
+}
+.drift-overlay-workspace .overlay-history-drawer button.overlay-history-row {
+  grid-template: auto auto / minmax(0, 1fr) minmax(0, 1.5fr) auto;
+  align-items: center;
+  gap: 3px 6px;
+  cursor: copy;
+}
+.overlay-history-row .overlay-history-text { grid-row: 2; grid-column: 1 / 3; }
+.overlay-history-row > :last-child { grid-row: 1 / 3; grid-column: 3; }
+.overlay-history-row time { margin-left: auto; font-variant-numeric: tabular-nums; }
+.drift-overlay-workspace .overlay-drawer.overlay-performance {
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+  color: var(--drift-ui-ink);
+  font-size: 12px;
+}
+.overlay-performance dl > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--drift-ui-overlay-divider);
+  padding: 8px 6px;
+}
+.overlay-performance dt { color: var(--drift-ui-ink-soft); }
+.overlay-performance dd { margin: 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+@media (max-height: 200px) {
+  .drift-overlay-workspace .overlay-narrow-rail { gap: 2px; overflow-y: auto; padding-block: 4px; }
+  .drift-overlay-workspace .overlay-narrow-rail button { min-height: 24px; height: 27px; padding-block: 0; }
+  .drift-overlay-workspace .overlay-drawer { padding-block: 4px; }
+  .drift-overlay-workspace .overlay-drawer.overlay-history-drawer { gap: 3px 6px; }
+  .drift-overlay-workspace .overlay-history-drawer :is(input, select, .drift-button) { min-height: 24px; height: 24px; padding-block: 0; }
+}

@@ -114,6 +114,30 @@ test("does not let a late mount snapshot overwrite a newer event", async () => {
   expect(result.current.status).toEqual(eventStatus);
 });
 
+test("录制命令无事件时采用快照，延迟返回的快照不能覆盖断开事件", async () => {
+  const active: DanmakuRecordingStatus = {
+    enabled: true, state: "recording", activeFiles: [{ roomId: 6, fileName: "6.txt" }], errorMessage: null,
+  };
+  const waiting: DanmakuRecordingStatus = { ...active, state: "waiting", activeFiles: [] };
+  let resolve!: (value: DanmakuRecordingStatus) => void;
+  const late = new Promise<DanmakuRecordingStatus>(done => { resolve = done; });
+  mockIPC(command => {
+    if (command === "get_danmaku_recording_status") return EMPTY_DANMAKU_RECORDING_STATUS;
+    if (command === "set_danmaku_recording_enabled") return active;
+    return late;
+  });
+  const { result } = renderHook(() => useDanmakuRecordingStatus());
+  await act(async () => { await result.current.setEnabled(true); });
+  expect(result.current.status).toEqual(active);
+  let retry!: Promise<void>;
+  act(() => { retry = result.current.retry(); });
+  expect(result.current.saving).toBe(true);
+  act(() => eventMock.handler?.({ payload: waiting }));
+  await act(async () => { resolve(active); await retry; });
+  expect(result.current.status).toEqual(waiting);
+  expect(result.current.saving).toBe(false);
+});
+
 test("runs recording commands without optimistic status changes", async () => {
   const commands: Array<{ command: string; payload: unknown }> = [];
   mockIPC((command, payload) => {

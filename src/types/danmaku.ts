@@ -2,6 +2,14 @@ import type { RoomSessionStatus } from "./roomSession";
 
 export type LiveMessageKind = "danmaku" | "gift" | "guard" | "super_chat";
 
+export type HighlightRange = { start: number; end: number; color: string };
+
+export type MessageHighlight = {
+  color?: string;
+  followColor?: string;
+  ranges?: HighlightRange[];
+};
+
 export type LiveMessageSegment =
   | {
       type: "text";
@@ -26,10 +34,14 @@ export type DisplayMessageItem = {
   sourceColorIndex?: number;
   user?: string;
   text: string;
+  textColor?: string;
   segments?: LiveMessageSegment[];
   currentRoomFanMedalLevel?: number;
   followedUser?: boolean;
   highlighted?: boolean;
+  highlight?: MessageHighlight;
+  giftIcon?: string;
+  guardLevel?: 1 | 2 | 3;
   isSelf?: boolean;
   superChatPrice?: number;
   superChatDuration?: number;
@@ -58,12 +70,14 @@ export type LiveMessage = {
   kind: LiveMessageKind;
   user: string;
   text: string;
+  textColor?: string;
   segments?: LiveMessageSegment[];
   isSelf?: boolean;
   // 抽奖弹幕：B 站给为参与天选 / 红包抽奖自动发出的弹幕打的标记（协议字段 info[0][9]）。
   isLottery?: boolean;
   timestamp?: number;
   giftName?: string;
+  giftIcon?: string;
   giftCount?: number;
   guardLevel?: 1 | 2 | 3;
   guardName?: "总督" | "提督" | "舰长";
@@ -77,6 +91,7 @@ export type QueuedLiveMessage = LiveMessage & {
   attempts: number;
   followedUser?: boolean;
   highlighted?: boolean;
+  highlight?: MessageHighlight;
   queuedAt: number;
   sourceLabel?: string;
   sourceColorIndex?: number;

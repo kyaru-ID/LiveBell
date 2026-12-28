@@ -93,6 +93,8 @@ pub struct LiveMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gift_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub gift_icon: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gift_count: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guard_level: Option<u8>,
@@ -401,6 +403,7 @@ mod tests {
             is_lottery: false,
             timestamp: None,
             gift_name: None,
+            gift_icon: None,
             gift_count: None,
             guard_level: None,
             guard_name: None,

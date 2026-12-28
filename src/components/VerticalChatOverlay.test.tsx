@@ -43,6 +43,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test("背景全透明自动去除边框和阴影，恢复背景后依设置控制边框与渐隐", () => {
+  const props = { items: [item()], onItemsPruned: vi.fn(), showEmotes: true };
+  const panel = { verticalBorder: true, verticalTopFade: false, verticalBackgroundOpacity: 0 };
+  const { rerender } = render(<VerticalChatOverlay {...props} panel={panel} />);
+  const chat = screen.getByLabelText("LiveBell纵向聊天");
+  const viewport = chat.querySelector<HTMLElement>(".vertical-chat-scroll")!;
+  expect(chat.style.borderColor).toBe("transparent");
+  expect(chat.style.boxShadow).toBe("none");
+  expect(viewport.style.maskImage).toBe("none");
+  rerender(<VerticalChatOverlay {...props} panel={{ ...panel, verticalBackgroundOpacity: 0.5, verticalBorder: false }} />);
+  expect(chat.style.borderColor).toBe("transparent");
+  expect(chat.style.boxShadow).toBe("");
+  rerender(<VerticalChatOverlay {...props} panel={{ ...panel, verticalBackgroundOpacity: 0.5, verticalTopFade: true }} />);
+  expect(chat.style.borderColor).toBe("");
+  expect(viewport.style.maskImage).toBe("");
+});
+
 test("renders every kind in FIFO DOM order and always shows usernames", () => {
   const { container } = render(
     <VerticalChatOverlay

@@ -12,6 +12,7 @@ import { sessionStatusText } from "../control/RoomSessionList";
 import { RoomAvatar } from "../control/SavedRoomList";
 import { StreamerCandidateList } from "../StreamerCandidateList";
 import { HomeVideoControl } from "./HomeVideoControl";
+import { ChromeRooms } from "./ChromeRooms";
 
 // 敲字后延迟这么久才查询房间状态，避免每敲一字打一次接口（对齐 C# 的 450ms 防抖）。
 const STATUS_DEBOUNCE_MS = 450;
@@ -225,6 +226,7 @@ export function ConnectPanel({
           </div>
         </div>
 
+        <ChromeRooms />
         <div className="mt-4 grid grid-cols-[48px_minmax(0,1fr)_32px_80px] items-center gap-2 max-[519px]:grid-cols-[minmax(0,1fr)_32px_64px]">
           <label className="text-[12px] text-[var(--drift-ui-ink-soft)] max-[519px]:col-span-3" htmlFor="home-connect-input">
             房间号

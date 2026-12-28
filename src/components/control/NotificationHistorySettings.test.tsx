@@ -33,6 +33,27 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+test("打开直播间失败保留未读，重试成功后才确认已读", async () => {
+  let fail = true;
+  const markRead = vi.fn();
+  mockIPC((command, payload) => {
+    if (command === "notifications_list") return RECORDS;
+    if (command === "open_external_url" && fail) throw new Error("浏览器启动失败");
+    if (command === "notifications_mark_read") markRead(payload);
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<NotificationHistorySettings />);
+  const open = await screen.findByRole("button", { name: "打开直播间" });
+  await user.click(open);
+  expect(await screen.findByRole("alert")).toHaveTextContent("浏览器启动失败");
+  expect(markRead).not.toHaveBeenCalled();
+  fail = false;
+  await user.click(open);
+  expect(markRead).toHaveBeenCalledWith({ id: "n1" });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("shows the clear confirmation above the list, not after it", async () => {
   const calls: string[] = [];
   mockIPC((command) => {

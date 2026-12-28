@@ -2,13 +2,15 @@
 //!
 //! 设计要点：
 //! - 复用 danmaku-messages 事件：视频弹幕与直播间弹幕走同一条前端管线，
-//!   过滤 / 录制 / 垂直流 / 统计全部自动生效，不需要第二套渲染。
+//!   过滤 / 垂直流 / 统计全部自动生效。录制使用独立视频文件，跳转回填只上屏。
 //! - 会话 id 用 video:<cid>，room_id 填 cid（视频没有直播间号，前端按 sourceKind 区分）。
 //! - 弹幕按 6 分钟一段懒加载，只放内存（用户明确不落盘缓存）。
 //! - 播放时钟每 100ms tick 一次；进度条数据通过 video-danmaku-progress 事件推送。
 //! - 弹幕层窗口保持整窗鼠标穿透；进度条只在编辑模式（整窗可点）里显示。
 
 mod api;
+#[cfg(windows)]
+pub(crate) mod browser;
 mod playback;
 mod proto;
 
@@ -24,6 +26,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use self::api::{fetch_segment, resolve_video, VideoPage, SEGMENT_MS};
 use self::proto::DanmakuElem;
+use crate::bilibili::recording::{DanmakuRecorder, RecordContent};
 use crate::bilibili::types::{DanmakuRoomBatch, LiveMessage, LiveMessageKind};
 
 /// 播放时钟的 tick 间隔。
@@ -86,12 +89,56 @@ struct VideoSession {
     loading: HashSet<u64>,
     failed: HashMap<u64, playback::SegmentFailure>,
     pending: VecDeque<LiveMessage>,
+    /// 待发送队列开头有多少条属于跳转回填，可能跨越多个批次。
+    pending_backfill: usize,
+    recording_active: bool,
     error: Option<String>,
     /// 打开会话时的登录 Cookie：拉分段必须带，否则 B 站只返回抽样弹幕。
     cookie: String,
 }
 
 impl VideoSession {
+    fn clear_pending(&mut self) {
+        self.pending.clear();
+        self.pending_backfill = 0;
+    }
+
+    // 调用方持有视频会话锁，确保同一 CID 快速重开时，旧会话先结束再写新批次。
+    // 文件写入在独立录制任务中执行，播放时钟只提交非阻塞队列。
+    fn stop_recording(&mut self, app: &AppHandle) {
+        if std::mem::take(&mut self.recording_active) {
+            app.state::<DanmakuRecorder>().try_record(
+                app,
+                self.cid,
+                None,
+                chrono::Local::now(),
+                RecordContent::VideoStopped,
+            );
+        }
+    }
+
+    fn record_playback(&mut self, app: &AppHandle, messages: &[LiveMessage]) {
+        if !messages.is_empty() {
+            let recorder = app.state::<DanmakuRecorder>();
+            if recorder.accepting() {
+                let lines = messages
+                    .iter()
+                    .map(|message| (message.timestamp.unwrap_or_default(), message.text.clone()))
+                    .collect();
+                self.recording_active = recorder.try_record(
+                    app,
+                    self.cid,
+                    Some(&self.title),
+                    chrono::Local::now(),
+                    RecordContent::VideoMessages(lines),
+                );
+            }
+        }
+        if !self.playing && self.pending.is_empty() {
+            self.stop_recording(app);
+        }
+    }
+
     fn segment_count(&self) -> u64 {
         if self.duration_ms == 0 {
             return 1;
@@ -245,6 +292,7 @@ fn to_live_message(cid: u64, elem: &DanmakuElem) -> LiveMessage {
         is_lottery: false,
         timestamp: Some(elem.progress_ms),
         gift_name: None,
+        gift_icon: None,
         gift_count: None,
         guard_level: None,
         guard_name: None,
@@ -336,7 +384,9 @@ async fn tick(
         let Some(session) = guard.as_mut() else {
             return;
         };
-        let (jobs, messages) = playback::step(session, elapsed_ms, std::time::Instant::now());
+        let (jobs, messages, backfilled) =
+            playback::step(session, elapsed_ms, std::time::Instant::now());
+        session.record_playback(app, &messages[backfilled..]);
         let batch = (!messages.is_empty()).then(|| DanmakuRoomBatch {
             session_id: session.session_id.clone(),
             room_id: session.cid,
@@ -402,6 +452,15 @@ pub(crate) async fn open_video_danmaku(
         .fetch_add(1, Ordering::SeqCst)
         + 1;
     let info = resolve_video(&input).await?;
+    open_resolved(app, info, generation, false).await
+}
+
+async fn open_resolved(
+    app: AppHandle,
+    info: api::VideoInfo,
+    generation: u64,
+    following: bool,
+) -> Result<VideoSnapshot, String> {
     let page_index = info.initial_page_index(info.requested_page);
     let page = info
         .pages
@@ -436,17 +495,20 @@ pub(crate) async fn open_video_danmaku(
         loading: HashSet::new(),
         failed: HashMap::new(),
         pending: VecDeque::new(),
+        pending_backfill: 0,
+        recording_active: false,
         error: None,
         cookie: current_cookie(),
     };
 
-    // 先同步拉第一段：打开就能看到弹幕，比“先出进度条再加载”体验好。
-    let cookie = session.cookie.clone();
-    match fetch_segment(session.aid, cid, 1, &cookie).await {
-        Ok(elems) => store_segment(&mut session, 1, elems),
-        Err(error) => playback::record_failure(&mut session, 1, error, std::time::Instant::now()),
+    // 手动打开从头播放；浏览器跟随先对齐进度，再由时钟加载目标段。
+    if !following {
+        match fetch_segment(session.aid, cid, 1, &session.cookie).await {
+            Ok(elems) => store_segment(&mut session, 1, elems),
+            Err(error) => playback::record_failure(&mut session, 1, error, std::time::Instant::now()),
+        }
+        session.playing = true;
     }
-    session.playing = true;
     let snapshot = session.snapshot();
 
     tracing::info!(
@@ -464,6 +526,9 @@ pub(crate) async fn open_video_danmaku(
         if state.generation.load(Ordering::SeqCst) != generation {
             return Err("视频连接操作已取消".into());
         }
+        if let Some(previous) = guard.as_mut() {
+            previous.stop_recording(&app);
+        }
         *guard = Some(session);
     }
     let _ = app.emit(EVENT_CHANGED, snapshot.clone());
@@ -476,7 +541,13 @@ pub(crate) fn close_video_danmaku(app: AppHandle) -> Result<(), String> {
         .generation
         .fetch_add(1, Ordering::SeqCst);
     let inner = app.state::<VideoDanmakuState>().inner.clone();
-    let had_session = lock(&inner).take().is_some();
+    let had_session = {
+        let mut guard = lock(&inner);
+        if let Some(session) = guard.as_mut() {
+            session.stop_recording(&app);
+        }
+        guard.take().is_some()
+    };
     if had_session {
         let _ = app.emit(EVENT_CHANGED, serde_json::Value::Null);
     }
@@ -512,7 +583,7 @@ pub(crate) async fn video_danmaku_control(
                     session.position_ms = 0;
                     session.last_emit_ms = 0;
                     session.backfill = None;
-                    session.pending.clear();
+                    session.clear_pending();
                     session.finished = false;
                 }
                 session.playing = true;
@@ -524,7 +595,7 @@ pub(crate) async fn video_danmaku_control(
             VideoControl::Seek { position_ms } => {
                 session.position_ms = position_ms.min(session.duration_ms);
                 session.last_emit_ms = session.position_ms;
-                session.pending.clear();
+                session.clear_pending();
                 // 下一个 tick 把新位置前 5 秒的弹幕铺回屏幕。
                 session.backfill = Some((
                     session.position_ms.saturating_sub(BACKFILL_MS),
@@ -545,6 +616,7 @@ pub(crate) async fn video_danmaku_control(
                 if index >= session.pages.len() {
                     return Err(format!("分P 超出范围：{index}"));
                 }
+                session.stop_recording(&app);
                 let page = session.pages[index].clone();
                 session.page_index = index;
                 session.cid = page.cid;
@@ -567,7 +639,7 @@ pub(crate) async fn video_danmaku_control(
                 session.segments.clear();
                 session.loading.clear();
                 session.failed.clear();
-                session.pending.clear();
+                session.clear_pending();
                 session.playing = true;
                 session.loading.insert(1);
                 page_fetch = Some((

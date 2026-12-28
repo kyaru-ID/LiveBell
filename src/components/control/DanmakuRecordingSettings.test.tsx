@@ -85,6 +85,24 @@ test("renders waiting and zero, single, or multiple recording file details", () 
   expect(screen.getByText("2026-08-27-7-主播乙.txt")).toBeVisible();
 });
 
+test("视频 CID 与直播间号相同时仍分开显示两个记录文件", () => {
+  renderRecordingSettings({
+    status: {
+      enabled: true,
+      state: "recording",
+      activeFiles: [
+        { roomId: 6, fileName: "2026-08-27-6-主播甲.txt" },
+        { roomId: 6, isVideo: true, fileName: "2026-08-27-视频-CID6-视频甲.txt" },
+      ],
+      errorMessage: null,
+    },
+  });
+
+  expect(screen.getByText("记录中 · 1 个房间和 1 个视频")).toBeVisible();
+  expect(screen.getByText("2026-08-27-6-主播甲.txt")).toBeVisible();
+  expect(screen.getByText("2026-08-27-视频-CID6-视频甲.txt")).toBeVisible();
+});
+
 test("renders paused recording recovery without implying backfill", async () => {
   const user = userEvent.setup();
   const { onRetry } = renderRecordingSettings({

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openExternalUrl } from "../../utils/openExternal";
@@ -22,24 +22,30 @@ export function NotificationHistorySettings() {
   const [showRead, setShowRead] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const revision = useRef(0);
 
   const load = useCallback(async () => {
+    const id = ++revision.current;
     try {
       const next = await invoke<NotificationRecord[]>("notifications_list");
+      if (id !== revision.current) return;
       setRecords(next);
       setError(null);
     } catch (loadError) {
-      setError(String(loadError));
+      if (id === revision.current) setError(String(loadError));
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    let alive = true;
     const unlistenPromise = listen("notifications-changed", () => {
-      void load();
-    });
+      if (alive) void load();
+    }).catch(() => undefined);
+    void unlistenPromise.then(() => { if (alive) void load(); });
     return () => {
-      void unlistenPromise.then((unlisten) => unlisten());
+      alive = false;
+      ++revision.current;
+      void unlistenPromise.then((unlisten) => unlisten?.());
     };
   }, [load]);
 
@@ -49,16 +55,24 @@ export function NotificationHistorySettings() {
     : records.filter((record) => !record.isRead);
 
   async function openRecord(record: NotificationRecord) {
+    const url = notificationRoomUrl(record.roomId);
+    if (!url) {
+      setError("房间号无效，无法打开直播间");
+      return;
+    }
+    setError(null);
+    try {
+      await openExternalUrl(url);
+    } catch (openError) {
+      setError("无法打开直播间：" + String(openError));
+      return;
+    }
     try {
       if (!record.isRead) {
         await invoke("notifications_mark_read", { id: record.id });
       }
     } catch (markError) {
       setError(String(markError));
-    }
-    const url = notificationRoomUrl(record.roomId);
-    if (url) {
-      void openExternalUrl(url).catch(() => undefined);
     }
   }
 

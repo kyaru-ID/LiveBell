@@ -2,6 +2,7 @@ import { act, render, renderHook } from "@testing-library/react";
 import { Suspense, useLayoutEffect } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { QueuedLiveMessage } from "../types/danmaku";
+import { RenderPerformance } from "../utils/renderPerformance";
 import { useVerticalChatRuntime } from "./useVerticalChatRuntime";
 
 function queued(
@@ -25,6 +26,28 @@ afterEach(() => {
 });
 
 describe("useVerticalChatRuntime", () => {
+  test("竖向同屏暂停的视频不阻塞直播，也不会抬高积压倍率和延迟", () => {
+    vi.useFakeTimers();
+    const metrics = new RenderPerformance();
+    metrics.active = true;
+    const { result, rerender } = renderHook(({ paused }) => useVerticalChatRuntime({
+      active: true, density: "low", policy: "complete", metrics, videoPaused: paused,
+    }), { initialProps: { paused: true } });
+    act(() => {
+      result.current.enqueue([queued("视频", { isVideo: true })]);
+      vi.advanceTimersByTime(31_000);
+      result.current.enqueue([queued("直播")]);
+      vi.advanceTimersByTime(500);
+    });
+    expect(result.current.items.map(item => item.text)).toEqual(["直播"]);
+    expect(result.current.status.speedMultiplier).toBe(1);
+    expect(result.current.waitingMs()).toBe(0);
+    rerender({ paused: false });
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(result.current.items.map(item => item.text)).toEqual(["直播", "视频"]);
+    expect(metrics.sample(32_000, 0).delay).toBe(500);
+  });
+
   test("flushes complete-mode FIFO with the computed multiplier", () => {
     vi.useFakeTimers();
     const { result } = renderHook(() =>

@@ -1,16 +1,21 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useRenderPerformance } from "../components/RenderPerformanceDrawer";
+import { RenderPerformance } from "../utils/renderPerformance";
 import {
   OverlayEditWorkspace,
   type OverlayMockProps,
 } from "../components/OverlayEditWorkspace";
 import { DanmakuOverlay } from "../components/DanmakuOverlay";
+import { DanmakuMessageContent } from "../components/DanmakuMessageContent";
+import { useMockDanmaku } from "../hooks/useMockDanmaku";
 import { VerticalChatOverlay } from "../components/VerticalChatOverlay";
 import type { HistoryMessage } from "../components/DanmakuHistoryDrawer";
-import type { DanmakuItem, VerticalChatItem } from "../types/danmaku";
+import type { DanmakuItem, LiveMessage, VerticalChatItem } from "../types/danmaku";
 import type { RoomSourceOption } from "../types/roomSession";
 import { createFollowedUserPreviewItems } from "../data/mockDanmaku";
 import {
   createEmptyScopedStatsSnapshots,
+  createEmptyStatsSnapshot,
   type ScopedStatsSnapshots,
 } from "../utils/danmakuStats";
 import { ThemeScenarioScope } from "./ThemeScenarioScope";
@@ -76,6 +81,7 @@ export function isOverlayScenarioId(value: string): value is OverlayScenarioId {
 const PREVIEW_HISTORY: HistoryMessage[] = [
   {
     id: "preview-1",
+    senderUid: 12345,
     kind: "danmaku",
     sourceAnchorName: "主播甲",
     sourceRoomId: 6,
@@ -167,37 +173,34 @@ const PREVIEW_ROOM_FILTER_HISTORY: HistoryMessage[] = [
 
 const PREVIEW_ROOM_FILTER_STATS: ScopedStatsSnapshots = {
   all: {
-    startedAt: 1,
+    ...createEmptyStatsSnapshot(1),
     updatedAt: 2,
     totalMessages: 9,
     lastMinuteMessages: 5,
     lastFiveMinuteMessages: 9,
-    messagesPerMinute: 5,
     kindCounts: { danmaku: 5, super_chat: 1, gift: 2, guard: 1 },
-    topUsers: [{ user: "全局固定观众", count: 3 }],
+    topUsers: [{ name: "全局固定观众", count: 3 }],
     topWords: [{ word: "全局固定词", count: 2 }],
   },
   byRoom: {
     6: {
-      startedAt: 1,
+      ...createEmptyStatsSnapshot(1),
       updatedAt: 2,
       totalMessages: 6,
       lastMinuteMessages: 4,
       lastFiveMinuteMessages: 6,
-      messagesPerMinute: 4,
       kindCounts: { danmaku: 4, super_chat: 0, gift: 1, guard: 1 },
-      topUsers: [{ user: "房间 6 观众", count: 2 }],
+      topUsers: [{ name: "房间 6 观众", count: 2 }],
       topWords: [{ word: "房间 6 词条", count: 2 }],
     },
     7: {
-      startedAt: 1,
+      ...createEmptyStatsSnapshot(1),
       updatedAt: 2,
       totalMessages: 3,
       lastMinuteMessages: 1,
       lastFiveMinuteMessages: 3,
-      messagesPerMinute: 1,
       kindCounts: { danmaku: 1, super_chat: 1, gift: 1, guard: 0 },
-      topUsers: [{ user: "房间 7 观众", count: 2 }],
+      topUsers: [{ name: "房间 7 观众", count: 2 }],
       topWords: [{ word: "房间 7 词条", count: 1 }],
     },
   },
@@ -205,39 +208,36 @@ const PREVIEW_ROOM_FILTER_STATS: ScopedStatsSnapshots = {
 
 const PREVIEW_STATS: ScopedStatsSnapshots = {
   all: {
-    startedAt: 1,
+    ...createEmptyStatsSnapshot(1),
     updatedAt: 2,
     totalMessages: 100,
     lastMinuteMessages: 24,
     lastFiveMinuteMessages: 80,
-    messagesPerMinute: 24,
     kindCounts: { danmaku: 70, super_chat: 10, gift: 15, guard: 5 },
     topUsers: [
-      { user: "用于检查截断的超长用户名_Official", count: 18 },
+      { name: "用于检查截断的超长用户名_Official", count: 18 },
     ],
     topWords: [{ word: "超长高频词条用于检查截断", count: 12 }],
   },
   byRoom: {
     6: {
-      startedAt: 1,
+      ...createEmptyStatsSnapshot(1),
       updatedAt: 2,
       totalMessages: 60,
       lastMinuteMessages: 16,
       lastFiveMinuteMessages: 48,
-      messagesPerMinute: 16,
       kindCounts: { danmaku: 42, super_chat: 6, gift: 9, guard: 3 },
-      topUsers: [{ user: "房间甲活跃观众", count: 11 }],
+      topUsers: [{ name: "房间甲活跃观众", count: 11 }],
       topWords: [{ word: "主播甲高频词", count: 7 }],
     },
     7: {
-      startedAt: 1,
+      ...createEmptyStatsSnapshot(1),
       updatedAt: 2,
       totalMessages: 40,
       lastMinuteMessages: 8,
       lastFiveMinuteMessages: 32,
-      messagesPerMinute: 8,
       kindCounts: { danmaku: 28, super_chat: 4, gift: 6, guard: 2 },
-      topUsers: [{ user: "房间乙活跃观众", count: 9 }],
+      topUsers: [{ name: "房间乙活跃观众", count: 9 }],
       topWords: [{ word: "主播乙高频词", count: 5 }],
     },
   },
@@ -464,9 +464,22 @@ export function OverlayScenarioPreview({
   const fixture = FIXTURES[scenarioId];
   const [showHistory, setShowHistory] = useState(fixture.showHistory);
   const [showStats, setShowStats] = useState(fixture.showStats);
-  const [mockActive, setMockActive] = useState(fixture.mockActive ?? false);
-  const [rate, setRate] = useState(50);
-  const [generated, setGenerated] = useState(fixture.mockActive ? 1248 : 0);
+  const [showPerformance, setShowPerformance] = useState(false);
+  const [metrics] = useState(() => new RenderPerformance());
+  const stage = useRef<HTMLDivElement>(null);
+  const performancePanel = useRenderPerformance({
+    enabled: showPerformance, metrics, stage,
+    mode: fixture.verticalItems ? "纵向聊天" : "横向弹幕",
+    readLoad: () => ({ visible: 0, pending: 0, available: null }),
+  });
+  const [sample, setSample] = useState<LiveMessage>();
+  const clearSample = () => setSample(undefined);
+  const simulation = useMockDanmaku(fixture.mockActive !== null,
+    batch => setSample(batch[batch.length - 1]), clearSample, clearSample);
+  useEffect(() => {
+    if (fixture.mockActive) simulation.startMockDanmaku();
+    else simulation.stopMockDanmaku();
+  }, [fixture.mockActive]);
   const theme =
     scenarioId === "overlay-theme-light" ||
     scenarioId === "overlay-vertical-long"
@@ -477,6 +490,7 @@ export function OverlayScenarioPreview({
     scenarioId === "overlay-theme-light";
 
   function toggleHistory() {
+    setShowPerformance(false);
     setShowHistory((current) => {
       const next = !current;
       if (next) setShowStats(false);
@@ -485,6 +499,7 @@ export function OverlayScenarioPreview({
   }
 
   function toggleStats() {
+    setShowPerformance(false);
     setShowStats((current) => {
       const next = !current;
       if (next) setShowHistory(false);
@@ -496,13 +511,16 @@ export function OverlayScenarioPreview({
     fixture.mockActive === null
       ? null
       : {
-          active: mockActive,
-          onBurst: () => setGenerated((count) => count + 40),
-          onRateChange: setRate,
-          onStart: () => setMockActive(true),
-          onStop: () => setMockActive(false),
-          rate,
-          totalGenerated: generated,
+          ...simulation.mock,
+          onBurst: simulation.triggerMockBurst,
+          onRateChange: simulation.handleMockRateChange,
+          onStart: simulation.startMockDanmaku,
+          onStop: simulation.stopMockDanmaku,
+          onManual: simulation.simulateMessage,
+          onClear: simulation.clearMockDanmaku,
+          onSettings: simulation.setMockSettings,
+          rate: simulation.mock.settings.rate,
+          totalGenerated: (fixture.mockActive ? 1248 : 0) + simulation.mock.totalGenerated,
         };
 
   return (
@@ -514,7 +532,7 @@ export function OverlayScenarioPreview({
             : "grid h-screen w-screen place-items-center overflow-hidden bg-[#263a43]"
         }
       >
-        <div
+        <div ref={stage}
           className={
             theme === "light"
               ? "relative max-h-[100vh] max-w-[100vw] shrink-0 overflow-hidden bg-[var(--drift-ui-edit-backdrop)]"
@@ -530,7 +548,11 @@ export function OverlayScenarioPreview({
             } as CSSProperties
           }
         >
-          {fixture.verticalItems ? (
+          {mock ? (
+            <div className="absolute right-8 top-10 max-w-[65%] truncate text-sm text-white" style={{ color: sample?.textColor }}>
+              {sample && <DanmakuMessageContent item={sample} showEmotes showUsername />}
+            </div>
+          ) : fixture.verticalItems ? (
             <VerticalChatOverlay
               items={fixture.verticalItems}
               onItemsPruned={() => undefined}
@@ -566,8 +588,15 @@ export function OverlayScenarioPreview({
             onExit={() => undefined}
             onResizeStart={() => undefined}
             onShowMock={() => {
+              setShowPerformance(false);
               setShowHistory(false);
               setShowStats(false);
+            }}
+            performancePanel={performancePanel}
+            onTogglePerformance={() => {
+              setShowHistory(false);
+              setShowStats(false);
+              setShowPerformance(value => !value);
             }}
             onToggleHistory={toggleHistory}
             onToggleStats={toggleStats}

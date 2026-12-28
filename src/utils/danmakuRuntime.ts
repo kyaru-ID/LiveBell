@@ -1,15 +1,15 @@
 import type { AppConfig } from "../types/config";
 import type {
+  DisplayMessageItem,
   LiveMessage,
   LiveMessageSegment,
   QueuedLiveMessage,
 } from "../types/danmaku";
 
-export const DANMAKU_FLUSH_INTERVAL_MS = 500;
+export const DANMAKU_FLUSH_INTERVAL_MS = 100;
 export const MIN_TRACK_COUNT = 3;
 export const TRACK_HEIGHT = 38;
 export const MAX_PENDING_QUEUE = 200;
-export const MAX_REQUEUE_ROUNDS = 6;
 export const MAX_REQUEUE_LATENCY_MS = 3000;
 
 const MIN_LANE_GAP_PX = 120;
@@ -17,8 +17,6 @@ const EMOTE_RENDER_HEIGHT_RATIO = 1.55;
 const EMOTE_RENDER_MAX_HEIGHT = 34;
 const EMOTE_FALLBACK_WIDTH_RATIO = 1.8;
 const SEGMENT_GAP_PX = 2;
-const SUPER_CHAT_HORIZONTAL_CHROME_PX = 44;
-const SUPER_CHAT_BADGE_GAP_PX = 6;
 const SUPER_CHAT_DEFAULT_SCROLL_DURATION_RATIO = 1.2;
 const SUPER_CHAT_MAX_SCROLL_DURATION_SECONDS = 45;
 
@@ -52,68 +50,46 @@ export function calcDensityLimits(
   };
 }
 
-function estimateTextWidth(text: string, fontSize: number) {
+export function estimateTextWidth(text: string, fontSize: number) {
   return Array.from(text).reduce((width, character) => {
     return width + (character.charCodeAt(0) <= 0x7f ? fontSize * 0.56 : fontSize);
   }, 0);
 }
 
+export type TextMeasure = (text: string, size: number, weight: number) => number;
+
+/** 与 DanmakuMessageContent 采用相同的来源、昵称、表情及礼物显示规则。 */
 export function estimateMessageWidth(
-  message: LiveMessage,
-  fontSize: number,
-  showUsername: boolean,
-  showEmotes: boolean,
-  emoteScale: number,
+  message: DisplayMessageItem, fontSize: number, showUsername: boolean,
+  showEmotes: boolean, emoteScale: number, measure: TextMeasure = estimateTextWidth,
 ) {
-  if (message.kind === "super_chat") {
-    return estimateSuperChatWidth(message, fontSize, showUsername);
+  const sc = message.kind === "super_chat";
+  const username = (showUsername || message.followedUser) && message.user;
+  const parts: number[] = [];
+  if (message.sourceLabel) {
+    const size = fontSize * 0.66;
+    parts.push(Math.min(8 * size, measure(message.sourceLabel, size, 750)) + 0.84 * size + 2);
   }
-
-  const usernameWidth =
-    showUsername && message.user
-      ? estimateTextWidth(`${message.user}: `, fontSize)
-      : 0;
-  const contentWidth =
-    showEmotes && message.segments && message.segments.length > 0
-      ? estimateSegmentsWidth(message.segments, fontSize, emoteScale)
-      : estimateTextWidth(message.text, fontSize);
-  return Math.max(80, usernameWidth + contentWidth);
-}
-
-function estimateSuperChatWidth(
-  message: LiveMessage,
-  fontSize: number,
-  showUsername: boolean,
-) {
-  const badgeText = message.superChatPrice
-    ? `SC ¥${message.superChatPrice}`
-    : "SC";
-  const badgeWidth = estimateTextWidth(badgeText, fontSize * 0.72) + 12;
-  const usernameWidth =
-    showUsername && message.user
-      ? estimateTextWidth(`${message.user}: `, fontSize)
-      : 0;
-  const textWidth = estimateTextWidth(message.text, fontSize);
-
-  return Math.max(
-    120,
-    SUPER_CHAT_HORIZONTAL_CHROME_PX +
-      badgeWidth +
-      SUPER_CHAT_BADGE_GAP_PX +
-      usernameWidth +
-      textWidth,
-  );
-}
-
-function estimateSegmentsWidth(
-  segments: LiveMessageSegment[],
-  fontSize: number,
-  emoteScale: number,
-) {
-  return segments.reduce((width, segment, index) => {
-    const gap = index > 0 ? SEGMENT_GAP_PX : 0;
-    return width + gap + estimateSegmentWidth(segment, fontSize, emoteScale);
-  }, 0);
+  if (sc) {
+    const badge = message.superChatPrice ? "SC ¥" + message.superChatPrice : "SC";
+    parts.push(measure(badge, fontSize * 0.72, 800) + 12);
+  }
+  if (username) parts.push(measure(username + ": ", fontSize, 800));
+  const weight = sc ? 760 : message.kind === "guard" ? 750 : message.highlighted ? 800 : 650;
+  if (message.kind === "gift" && message.giftIcon) parts.push(fontSize * 1.15 + 4);
+  if (!sc && showEmotes && message.segments?.length) {
+    for (const segment of message.segments) {
+      parts.push(segment.type === "emote" && segment.url
+        ? estimateSegmentWidth(segment, fontSize, emoteScale)
+        : measure(segment.text, fontSize, weight));
+    }
+  } else {
+    const prefix = username && (message.kind === "gift" || message.kind === "guard") ? username + " " : "";
+    const text = prefix && message.text.startsWith(prefix) ? message.text.slice(prefix.length) : message.text;
+    parts.push(measure(text, fontSize, weight));
+  }
+  const padding = sc ? 21 : message.highlighted || message.followedUser ? 1.4 * fontSize : 0;
+  return Math.max(80, parts.reduce((total, part) => total + part, 0) + (parts.length - 1) * (sc ? 6 : SEGMENT_GAP_PX) + padding);
 }
 
 function estimateSegmentWidth(
@@ -141,14 +117,6 @@ function estimateSegmentWidth(
   return fontSize * EMOTE_FALLBACK_WIDTH_RATIO * (isRoom ? emoteScale : 1);
 }
 
-export function laneCooldownMs(width: number, durationSeconds: number) {
-  const viewportWidth =
-    typeof window === "undefined" ? 1280 : Math.max(1, window.innerWidth);
-  const travelDistance = viewportWidth + width + 64;
-  const pixelsPerMs = travelDistance / (durationSeconds * 1000);
-  return Math.ceil((width + MIN_LANE_GAP_PX) / pixelsPerMs);
-}
-
 export function resolveSuperChatDurationMultiplier(price?: number) {
   if (price === undefined || !Number.isFinite(price) || price < 30) {
     return SUPER_CHAT_DEFAULT_SCROLL_DURATION_RATIO;
@@ -161,45 +129,73 @@ export function resolveSuperChatDurationMultiplier(price?: number) {
   return 1.3;
 }
 
-export function resolveMessageDuration(
-  message: LiveMessage,
-  scrollDuration: number,
-  sequence: number,
-) {
-  const baseDuration = scrollDuration + (sequence % 3);
-  if (message.kind !== "super_chat") {
-    return baseDuration;
-  }
+export type LiveMotion = { fontSize: number; startX: number; distance: number; duration: number; speed: number };
 
-  return Math.min(
-    baseDuration *
-      resolveSuperChatDurationMultiplier(message.superChatPrice),
+export function createLiveMotion(
+  viewport: number,
+  width: number,
+  fontSize: number,
+  scrollDuration: number,
+  scPrice?: number,
+): LiveMotion {
+  const distance = viewport + width + 64;
+  const speed = (viewport + 12 * fontSize + 64) / scrollDuration;
+  const duration = scPrice === undefined ? distance / speed : Math.min(
+    distance / speed * resolveSuperChatDurationMultiplier(scPrice),
     SUPER_CHAT_MAX_SCROLL_DURATION_SECONDS,
   );
+  return { fontSize, startX: viewport + 32, distance, duration, speed: distance / duration };
 }
 
-export function ensureLaneAvailability(lanes: number[], trackCount: number) {
-  if (lanes.length > trackCount) {
-    lanes.length = trackCount;
-  }
+export type LiveFlight = {
+  queuedAt: number;
+  video: boolean;
+  paused?: boolean;
+  track: number;
+  span?: number;
+  right: number;
+  startedAt: number;
+  speed: number;
+};
 
-  while (lanes.length < trackCount) {
-    lanes.push(0);
-  }
-}
-
-export function findAvailableTrack(lanes: number[], now: number) {
-  let selectedTrack: number | null = null;
-  let oldestAvailability = Number.POSITIVE_INFINITY;
-
-  lanes.forEach((availableAt, track) => {
-    if (availableAt <= now && availableAt < oldestAvailability) {
-      selectedTrack = track;
-      oldestAvailability = availableAt;
+export function trackReadyTimes(
+  flights: Iterable<LiveFlight>,
+  trackCount: number,
+  motion: LiveMotion,
+  now: number,
+  span = 1,
+) {
+  const available = Array<number>(trackCount).fill(now);
+  // 同轨同时满足入口留白和出界前不追及。较慢的 SC 会推迟后续普通弹幕入场。
+  const clearance = motion.startX - MIN_LANE_GAP_PX;
+  for (const flight of flights) {
+    const track = flight.track % trackCount;
+    const first = Math.max(0, track - span + 1);
+    const end = Math.min(trackCount, track + (flight.span ?? 1));
+    if (first >= end) continue;
+    const exitAt = flight.startedAt + 1000 * flight.right / flight.speed;
+    const safeAt = flight.paused ? Infinity : exitAt - 1000 * Math.max(0, clearance) / Math.max(motion.speed, flight.speed);
+    for (let index = first; index < end; index++) {
+      available[index] = Math.max(available[index], safeAt);
     }
-  });
+  }
+  for (let i = Math.max(0, trackCount - span + 1); i < trackCount; i++) available[i] = Infinity;
+  return available;
+}
 
-  return selectedTrack;
+export function nextLiveTrack(
+  flights: Iterable<LiveFlight>, trackCount: number, motion: LiveMotion,
+  now: number, cursor: number, span = 1, reserve = 0,
+) {
+  if (trackCount <= 0) return { track: -1, at: Infinity };
+  const available = trackReadyTimes(flights, trackCount, motion, now, span);
+  const positions = Math.max(1, trackCount - span + 1 - reserve);
+  let track = cursor % positions;
+  for (let offset = 1; offset < positions; offset++) {
+    const index = (cursor + offset) % positions;
+    if (available[index] < available[track]) track = index;
+  }
+  return { track, at: available[track] };
 }
 
 export function isMessageTypeVisible(message: LiveMessage, config: AppConfig) {

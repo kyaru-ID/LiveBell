@@ -1,10 +1,15 @@
+mod placement;
+#[cfg(test)]
+mod tests;
+
+use placement::{place, Screen};
 use std::collections::HashMap;
 use std::fs;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Position, Size};
+use tauri::{AppHandle, Listener, Manager, PhysicalPosition, PhysicalSize, Position, Size};
 
 const WINDOW_LAYOUT_FILE: &str = "window-layout.json";
 const MIN_WINDOW_WIDTH: u32 = 320;
@@ -16,84 +21,313 @@ const HOME_MIN_WINDOW_WIDTH: u32 = 800;
 const HOME_MIN_WINDOW_HEIGHT: u32 = 520;
 const CONTROL_WINDOW_MARGIN: i32 = 32;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Flow {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowLayout {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    screen: Option<Screen>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct WindowLayouts {
+    horizontal: Option<WindowLayout>,
+    vertical: Option<WindowLayout>,
+    // 保留旧版读取的 main，镜像最近使用的弹幕层布局。
     main: Option<WindowLayout>,
     control: Option<WindowLayout>,
     home: Option<WindowLayout>,
 }
 
-pub fn save_window_layout(app: AppHandle) -> Result<WindowLayout, String> {
-    save_window_layout_for_label(&app, "main")
+impl WindowLayouts {
+    fn slot(&mut self, flow: Flow) -> &mut Option<WindowLayout> {
+        match flow {
+            Flow::Horizontal => &mut self.horizontal,
+            Flow::Vertical => &mut self.vertical,
+        }
+    }
 }
 
-pub fn save_window_layout_for_label(app: &AppHandle, label: &str) -> Result<WindowLayout, String> {
-    let layout = current_window_layout(app, label)?;
-    let mut layouts = read_window_layouts(app)?.unwrap_or_default();
-    set_stored_window_layout(&mut layouts, label, layout.clone())?;
-    write_window_layouts(app, &layouts)?;
-    tracing::info!(
-        target: "livebell::window",
-        label = label,
-        x = layout.x,
-        y = layout.y,
-        width = layout.width,
-        height = layout.height,
-        "window layout saved"
-    );
-    Ok(layout)
+#[derive(Clone, Copy)]
+enum LayoutPhase {
+    Starting(Option<Flow>),
+    Inactive,
+    Active(Flow),
+}
+
+struct LayoutState {
+    phase: LayoutPhase,
+    layouts: WindowLayouts,
+    pending: HashMap<String, PendingSave>,
+}
+
+impl Default for LayoutState {
+    fn default() -> Self {
+        Self {
+            phase: LayoutPhase::Starting(None),
+            layouts: WindowLayouts::default(),
+            pending: HashMap::new(),
+        }
+    }
+}
+
+impl LayoutState {
+    fn initialize(&mut self, layouts: WindowLayouts, configured: Flow) -> Flow {
+        let requested = match self.phase {
+            LayoutPhase::Starting(Some(flow)) => flow,
+            _ => configured,
+        };
+        self.layouts = layouts;
+        self.phase = LayoutPhase::Inactive;
+        requested
+    }
+
+    fn begin_switch(&mut self, flow: Flow) -> Option<(LayoutPhase, Option<WindowLayout>)> {
+        match self.phase {
+            LayoutPhase::Starting(_) => {
+                self.phase = LayoutPhase::Starting(Some(flow));
+                None
+            }
+            LayoutPhase::Active(current) if current == flow => None,
+            previous => {
+                // 切换前立即接收最近一次可见窗口事件；旧计时器不能再覆盖新方向。
+                self.flush_pending("main");
+                self.phase = LayoutPhase::Inactive;
+                Some((previous, self.layouts.slot(flow).clone()))
+            }
+        }
+    }
+
+    fn current(&mut self) -> Option<WindowLayout> {
+        match self.phase {
+            LayoutPhase::Active(flow) => self.layouts.slot(flow).clone(),
+            _ => None,
+        }
+    }
+
+    fn store(&mut self, label: &str, layout: &WindowLayout) -> Result<bool, String> {
+        let target = match (label, self.phase) {
+            (_, LayoutPhase::Starting(_)) => return Ok(false),
+            ("main", LayoutPhase::Active(flow)) => self.layouts.slot(flow),
+            ("main", LayoutPhase::Inactive) => return Ok(false),
+            ("control", _) => &mut self.layouts.control,
+            ("home", _) => &mut self.layouts.home,
+            _ => return Err(format!("unsupported window layout label: {label}")),
+        };
+        if target.as_ref() == Some(layout) {
+            return Ok(false);
+        }
+        *target = Some(layout.clone());
+        if label == "main" {
+            self.layouts.main = Some(layout.clone());
+        }
+        Ok(true)
+    }
+}
+
+fn layout_state(app: &AppHandle) -> Result<tauri::State<'_, Mutex<LayoutState>>, String> {
+    app.try_state::<Mutex<LayoutState>>()
+        .ok_or_else(|| "window layout state not registered".to_string())
+}
+
+// 窗口恢复和切换不能持有状态锁，Windows 会同步发送 Moved/Resized。
+// 仅接收可见期间的有效几何信息，隐藏后无需再访问（可能已最小化的）窗口。
+const LAYOUT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+
+struct PendingSave {
+    layout: WindowLayout,
+    deadline: Instant,
+}
+
+impl LayoutState {
+    fn can_capture(&self, label: &str) -> bool {
+        match self.phase {
+            LayoutPhase::Starting(_) => false,
+            LayoutPhase::Inactive => label != "main",
+            LayoutPhase::Active(_) => true,
+        }
+    }
+
+    // 每个窗口只启动一个等待任务，后续事件更新截止时间和最后一个有效矩形。
+    fn schedule(&mut self, label: &str, layout: WindowLayout, now: Instant) -> Option<Instant> {
+        if !self.can_capture(label) {
+            return None;
+        }
+        let deadline = now + LAYOUT_SAVE_DEBOUNCE;
+        self.pending
+            .insert(label.to_owned(), PendingSave { layout, deadline })
+            .is_none()
+            .then_some(deadline)
+    }
+
+    fn flush_pending(&mut self, label: &str) -> bool {
+        self.pending
+            .remove(label)
+            .is_some_and(|entry| self.store(label, &entry.layout).unwrap_or(false))
+    }
+}
+
+fn visible_and_restored(window: &tauri::WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
+}
+
+pub fn save_window_layout(app: AppHandle) -> Result<WindowLayout, String> {
+    let state = layout_state(&app)?;
+    let layout = current_window_layout(&app, "main")?;
+    let visible = app
+        .get_webview_window("main")
+        .as_ref()
+        .is_some_and(visible_and_restored);
+    let mut state = state.lock().map_err(|error| error.to_string())?;
+    let changed = if visible {
+        state.pending.remove("main");
+        state.store("main", &layout)?
+    } else {
+        state.flush_pending("main")
+    };
+    if changed {
+        write_window_layouts(&app, &state.layouts)?;
+    }
+    Ok(state.current().unwrap_or(layout))
 }
 
 pub fn load_window_layout(app: AppHandle) -> Result<Option<WindowLayout>, String> {
-    Ok(read_window_layouts(&app)?.and_then(|layout| layout.main))
+    let state = layout_state(&app)?;
+    let mut state = state.lock().map_err(|error| error.to_string())?;
+    Ok(state.current())
+}
+
+#[derive(Deserialize)]
+struct LayoutConfig {
+    appearance: FlowConfig,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlowConfig {
+    message_flow: Flow,
 }
 
 pub(super) fn restore_window_layout(app: &AppHandle) {
-    let layouts = match read_window_layouts(app) {
-        Ok(layout) => layout.unwrap_or_default(),
-        Err(error) => {
-            tracing::warn!(
-                target: "livebell::window",
-                error = %error,
-                "failed to read saved window layout"
-            );
-            WindowLayouts::default()
+    app.manage(Mutex::new(LayoutState::default()));
+    // 配置事件在写入锁中广播，只取事件内的方向，不能再调用 read_app_config。
+    let handle = app.clone();
+    app.listen("app-config-changed", move |event| {
+        let Ok(config) = serde_json::from_str::<LayoutConfig>(event.payload()) else {
+            return;
+        };
+        let app = handle.clone();
+        if let Err(error) = handle.run_on_main_thread(move || {
+            if let Err(error) = apply_layout_request(&app, config.appearance.message_flow, None) {
+                tracing::warn!(target: "livebell::window", %error, "切换弹幕层布局失败");
+            }
+        }) {
+            tracing::warn!(target: "livebell::window", %error, "无法调度弹幕层布局切换");
         }
+    });
+    let flow = match crate::app_config::read_app_config(app) {
+        Ok(config) if config.appearance.message_flow == "vertical" => Flow::Vertical,
+        _ => Flow::Horizontal,
     };
-
-    if let Some(layout) = layouts.main {
-        restore_window_layout_for_label(app, "main", &layout);
+    let layouts = read_window_layouts(app, flow).unwrap_or_else(|error| {
+        tracing::warn!(target: "livebell::window", %error, "无法读取窗口布局");
+        WindowLayouts::default()
+    });
+    let control = layouts.control.clone();
+    if let Err(error) = apply_layout_request(app, flow, Some(layouts)) {
+        tracing::warn!(target: "livebell::window", %error, "恢复弹幕层布局失败");
     }
-
-    if let Some(layout) = layouts.control {
+    if let Some(layout) = control {
         restore_window_layout_for_label(app, "control", &layout);
     } else {
         position_control_window_below_overlay(app);
     }
 }
 
-/// 主界面（home）上次保存的布局；由 open_home_window 在建窗时恢复。
 pub(super) fn home_window_layout(app: &AppHandle) -> Option<WindowLayout> {
-    read_window_layouts(app)
-        .ok()
-        .flatten()
-        .and_then(|layouts| layouts.home)
+    let state = layout_state(app).ok()?;
+    let state = state.lock().ok()?;
+    state.layouts.home.clone()
 }
 
-pub(super) fn restore_window_layout_for_label(
+fn apply_layout_request(
     app: &AppHandle,
-    label: &str,
-    layout: &WindowLayout,
-) {
+    flow: Flow,
+    startup: Option<WindowLayouts>,
+) -> Result<(), String> {
+    let state = layout_state(app)?;
+    let (flow, previous, saved) = {
+        let mut state = state.lock().map_err(|error| error.to_string())?;
+        let flow = match startup {
+            Some(layouts) => state.initialize(layouts, flow),
+            None => flow,
+        };
+        let Some((previous, saved)) = state.begin_switch(flow) else {
+            return Ok(());
+        };
+        (flow, previous, saved)
+    };
+    let result = apply_overlay_layout(app, flow, saved.as_ref());
+    let mut state = state.lock().map_err(|error| error.to_string())?;
+    match result {
+        Ok(target) => {
+            state.phase = LayoutPhase::Active(flow);
+            state.store("main", &target)?;
+            state.layouts.main = Some(target);
+            write_window_layouts(app, &state.layouts)
+        }
+        Err(error) => {
+            state.phase = previous;
+            Err(error)
+        }
+    }
+}
+
+fn apply_overlay_layout(
+    app: &AppHandle,
+    flow: Flow,
+    saved: Option<&WindowLayout>,
+) -> Result<WindowLayout, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or("main window not found")?;
+    let screens: Vec<_> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(Screen::from)
+        .collect();
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let fallback = monitor
+        .as_ref()
+        .map(Screen::from)
+        .or_else(|| screens.first().cloned())
+        .ok_or("no monitor available")?;
+    let target = place(flow, saved, &screens, &fallback);
+    window
+        .set_position(PhysicalPosition::new(target.x, target.y))
+        .map_err(|error| error.to_string())?;
+    window
+        .set_size(PhysicalSize::new(target.width, target.height))
+        .map_err(|error| error.to_string())?;
+    Ok(target)
+}
+
+pub(super) fn restore_window_layout_for_label(app: &AppHandle, label: &str, layout: &WindowLayout) {
     let Some(window) = app.get_webview_window(label) else {
         tracing::warn!(
             target: "livebell::window",
@@ -188,100 +422,103 @@ fn current_window_layout(app: &AppHandle, label: &str) -> Result<WindowLayout, S
         .ok_or_else(|| format!("window not found: {}", label))?;
     let position = window.outer_position().map_err(|error| error.to_string())?;
     let size = window.inner_size().map_err(|error| error.to_string())?;
+    let screen = if label == "main" {
+        window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .as_ref()
+            .map(Screen::from)
+    } else {
+        None
+    };
 
     Ok(WindowLayout {
         x: position.x,
         y: position.y,
         width: size.width.max(min_window_width(label)),
         height: size.height.max(min_window_height(label)),
+        screen,
     })
 }
 
-// 窗口事件里的 Moved/Resized 恢复一次布局就会连着来一串，全部落盘既刷日志又和恢复打架。
-// 每个 label 合并成一次写入：第一次事件后等 DEBOUNCE，期间的后续事件只更新时间点。
-const LAYOUT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
-
-/// 记下这个 label 下一次该落盘的时间点，返回给调用方等待。
-fn begin_layout_save_debounce(label: &str) -> Option<Instant> {
-    let deadline = Instant::now() + LAYOUT_SAVE_DEBOUNCE;
-    let mut pending = layout_save_debounce().lock().ok()?;
-    pending.insert(label.to_string(), deadline);
-    Some(deadline)
-}
-
-/// 期间又来了新事件就返回新的时间点，否则保持原样。
-fn latest_layout_save_deadline(label: &str) -> Option<Instant> {
-    let mut pending = layout_save_debounce().lock().ok()?;
-    pending.remove(label)
-}
-
-fn layout_save_debounce() -> &'static Mutex<HashMap<String, Instant>> {
-    static DEBOUNCE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
-    DEBOUNCE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// 窗口事件入口：隐藏/最小化时产生的 Resized 不保存（那正是托盘点击把窗口撑大的元凶），
-/// 可见时按 label 做 400ms 防抖。
 pub(super) fn schedule_window_layout_save(app: &AppHandle, label: &str) {
+    // Tauri 的首批窗口事件可能早于 setup；未注册或正在应用布局时忽略这些事件。
+    let Ok(state) = layout_state(app) else {
+        return;
+    };
+    if !state.lock().is_ok_and(|state| state.can_capture(label)) {
+        return;
+    }
     let Some(window) = app.get_webview_window(label) else {
         return;
     };
-    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+    if !visible_and_restored(&window) {
         return;
     }
-
-    let Some(deadline) = begin_layout_save_debounce(label) else {
+    let Ok(layout) = current_window_layout(app, label) else {
+        return;
+    };
+    let Some(mut deadline) = state
+        .lock()
+        .ok()
+        .and_then(|mut state| state.schedule(label, layout, Instant::now()))
+    else {
         return;
     };
     let handle = app.clone();
-    let label = label.to_string();
+    let label = label.to_owned();
     tauri::async_runtime::spawn(async move {
-        let mut scheduled = deadline;
         loop {
-            tokio::time::sleep(LAYOUT_SAVE_DEBOUNCE).await;
-            if let Some(next) = latest_layout_save_deadline(&label) {
-                scheduled = next;
+            tokio::time::sleep_until(deadline.into()).await;
+            let Ok(state) = layout_state(&handle) else {
+                return;
+            };
+            let Ok(mut state) = state.lock() else {
+                return;
+            };
+            let Some(pending) = state.pending.get(&label) else {
+                return;
+            };
+            if pending.deadline > Instant::now() {
+                deadline = pending.deadline;
+                continue;
             }
-            if Instant::now() >= scheduled {
-                break;
+            if state.flush_pending(&label) {
+                if let Err(error) = write_window_layouts(&handle, &state.layouts) {
+                    tracing::warn!(target: "livebell::window", %label, %error, "保存窗口布局失败");
+                }
             }
-        }
-        if let Err(error) = save_window_layout_for_label(&handle, &label) {
-            tracing::warn!(
-                target: "livebell::window",
-                label = label.as_str(),
-                error = %error,
-                "failed to save window layout from window event"
-            );
+            return;
         }
     });
 }
 
-fn read_window_layouts(app: &AppHandle) -> Result<Option<WindowLayouts>, String> {
+fn read_window_layouts(app: &AppHandle, flow: Flow) -> Result<WindowLayouts, String> {
     let path = window_layout_path(app)?;
     if !path.exists() {
-        return Ok(None);
+        return Ok(WindowLayouts::default());
     }
 
     let content = fs::read_to_string(&path).map_err(|error| error.to_string())?;
-    let value: serde_json::Value =
-        serde_json::from_str(&content).map_err(|error| error.to_string())?;
+    parse_layouts(&content, flow)
+}
 
-    if value.get("main").is_some()
-        || value.get("control").is_some()
-        || value.get("home").is_some()
-    {
-        serde_json::from_value(value)
-            .map(Some)
-            .map_err(|error| error.to_string())
-    } else {
-        let main = serde_json::from_value(value).map_err(|error| error.to_string())?;
-        Ok(Some(WindowLayouts {
-            main: Some(main),
-            control: None,
-            home: None,
-        }))
+fn parse_layouts(content: &str, flow: Flow) -> Result<WindowLayouts, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(content).map_err(|error| error.to_string())?;
+    let mut layouts: WindowLayouts =
+        serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+    if layouts.horizontal.is_none() && layouts.vertical.is_none() {
+        let legacy = value
+            .get("main")
+            .or_else(|| value.get("width").map(|_| &value));
+        if let Some(rect) = legacy {
+            *layouts.slot(flow) =
+                serde_json::from_value(rect.clone()).map_err(|error| error.to_string())?;
+        }
     }
+    Ok(layouts)
 }
 
 fn write_window_layouts(app: &AppHandle, layout: &WindowLayouts) -> Result<(), String> {
@@ -292,20 +529,6 @@ fn write_window_layouts(app: &AppHandle, layout: &WindowLayouts) -> Result<(), S
 
     let content = serde_json::to_string_pretty(layout).map_err(|error| error.to_string())?;
     fs::write(path, content).map_err(|error| error.to_string())
-}
-
-fn set_stored_window_layout(
-    layouts: &mut WindowLayouts,
-    label: &str,
-    layout: WindowLayout,
-) -> Result<(), String> {
-    match label {
-        "main" => layouts.main = Some(layout),
-        "control" => layouts.control = Some(layout),
-        "home" => layouts.home = Some(layout),
-        _ => return Err(format!("unsupported window layout label: {}", label)),
-    }
-    Ok(())
 }
 
 fn min_window_width(label: &str) -> u32 {
@@ -346,47 +569,4 @@ fn clamp_window_position(
 
 fn window_layout_path(_app: &AppHandle) -> Result<std::path::PathBuf, String> {
     crate::portable::data_root().map(|path| path.join(WINDOW_LAYOUT_FILE))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn per_label_minimums_keep_the_home_window_bigger() {
-        assert_eq!(min_window_width("main"), MIN_WINDOW_WIDTH);
-        assert_eq!(min_window_height("main"), MIN_WINDOW_HEIGHT);
-        assert_eq!(min_window_width("home"), HOME_MIN_WINDOW_WIDTH);
-        assert_eq!(min_window_height("home"), HOME_MIN_WINDOW_HEIGHT);
-        assert_eq!(min_window_width("control"), CONTROL_MIN_WINDOW_WIDTH);
-        assert_eq!(min_window_height("control"), CONTROL_MIN_WINDOW_HEIGHT);
-    }
-
-    /// 托盘点击一次会带来一串 Moved/Resized；它们必须合并成一次保存，
-    /// 否则「恢复布局 → 触发事件 → 又保存」会把窗口一路撑大。
-    #[test]
-    fn repeated_window_events_share_one_debounced_save() {
-        let label = "debounce-test-window";
-        let first = begin_layout_save_debounce(label).expect("debounce slot");
-        let mut latest = first;
-        for _ in 0..5 {
-            std::thread::sleep(Duration::from_millis(5));
-            latest = begin_layout_save_debounce(label).expect("debounce slot");
-        }
-
-        assert!(latest > first, "后到的事件必须把落盘时间点往后推");
-        let observed = latest_layout_save_deadline(label).expect("pending save");
-        assert_eq!(observed, latest);
-        // 取走之后就没有待保存的记录了。
-        assert_eq!(latest_layout_save_deadline(label), None);
-    }
-
-    #[test]
-    fn debounce_is_tracked_per_label() {
-        let main = begin_layout_save_debounce("debounce-main").expect("debounce slot");
-        let home = begin_layout_save_debounce("debounce-home").expect("debounce slot");
-
-        assert_eq!(latest_layout_save_deadline("debounce-home"), Some(home));
-        assert_eq!(latest_layout_save_deadline("debounce-main"), Some(main));
-    }
 }

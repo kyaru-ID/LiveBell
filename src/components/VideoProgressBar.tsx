@@ -117,6 +117,7 @@ export function VideoProgressBar({
         "）"
       }
     >
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
       <Button
         aria-label={playing ? "暂停" : "播放"}
         className={DOCK_BUTTON_CLASS}
@@ -178,8 +179,10 @@ export function VideoProgressBar({
       <span className="drift-data-text shrink-0 text-[11px] tabular-nums text-[var(--drift-ui-ink-soft)]">
         {formatTime(durationMs)}
       </span>
+      </div>
 
-      {loading ? (
+      <div className="video-options flex min-w-0 items-center gap-1.5">
+      {loading && !snapshot.error ? (
         <span className="shrink-0 text-[10px] text-[var(--drift-ui-muted)]">
           加载中…
         </span>
@@ -187,7 +190,7 @@ export function VideoProgressBar({
 
       {snapshot.error ? (
         <span
-          className="max-w-[180px] shrink-0 truncate text-[10px] text-[var(--drift-ui-danger)]"
+          className="max-w-[180px] truncate text-[10px] text-[var(--drift-ui-danger)]"
           role="alert"
           title={snapshot.error}
         >
@@ -234,7 +237,7 @@ export function VideoProgressBar({
       {snapshot.pages.length > 1 ? (
         <select
           aria-label="分P"
-          className={selectClass + " max-w-[170px]"}
+          className={selectClass + " min-w-16 max-w-[170px] !shrink"}
           onChange={(event) =>
             void onControl({
               action: "selectPage",
@@ -260,6 +263,7 @@ export function VideoProgressBar({
       >
         <X aria-hidden="true" size={13} />
       </Button>
+      </div>
     </section>
   );
 }

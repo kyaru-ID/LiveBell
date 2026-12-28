@@ -284,6 +284,7 @@ describe("applyFilterConfig", () => {
         visible: true,
         highlighted: false,
         followedUser: true,
+        highlight: { followColor: "#ff6fbe" },
         pauseFanMedalRuleIds: [],
       });
     }
@@ -299,6 +300,10 @@ describe("applyFilterConfig", () => {
       visible: true,
       highlighted: true,
       followedUser: false,
+      highlight: {
+        color: "#ffcd67",
+        ranges: [{ start: 0, end: 3, color: "#ffcd67" }],
+      },
       pauseFanMedalRuleIds: [],
     });
   });
@@ -315,6 +320,11 @@ describe("applyFilterConfig", () => {
         visible: true,
         highlighted: true,
         followedUser: true,
+        highlight: {
+          color: "#ffcd67",
+          followColor: "#ff6fbe",
+          ranges: [{ start: 0, end: 1, color: "#ffcd67" }],
+        },
         pauseFanMedalRuleIds: [],
       });
     }
@@ -340,6 +350,18 @@ describe("applyFilterConfig", () => {
         rules: [follow],
       }).followedUser,
     ).toBe(false);
+  });
+
+  test("重复命中正则时不会沿用上条消息的位置，交集采用较早规则的颜色", () => {
+    const first = { ...rule("text", "regex", "春风", "highlight"), highlightColor: "#43aabb" };
+    const second = { ...rule("text", "contains", "风起", "highlight"), highlightColor: "#d45f22" };
+    for (const text of ["春风起 春风", "春风起 春风"]) {
+      expect(decide(danmaku(text), first, second).highlight?.ranges).toEqual([
+        { start: 0, end: 2, color: "#43aabb" },
+        { start: 2, end: 3, color: "#d45f22" },
+        { start: 4, end: 6, color: "#43aabb" },
+      ]);
+    }
   });
 
   test.each(["commentText", "messageType", "giftName", "guardLevel"])(

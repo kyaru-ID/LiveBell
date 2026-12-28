@@ -52,6 +52,7 @@ export function SettingsSidebar({
                         aria-label={item.label}
                         className={classNames(
                           "drift-theme-transition relative flex min-h-9 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2 text-left text-[13px] text-[var(--drift-ui-muted)] hover:bg-[var(--drift-ui-hover)] hover:text-drift-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-drift-signal/45 max-[619px]:justify-center max-[619px]:px-0",
+                          hideLabels && "justify-center !px-0",
                           active && "bg-[var(--drift-ui-selected)] text-drift-ink",
                         )}
                         onClick={() => onTabChange(item.id)}

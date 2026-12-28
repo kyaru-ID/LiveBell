@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
   defaultOverlayShortcutLabel,
@@ -40,126 +40,48 @@ export function useShortcutSettings({
     setDraftSendShortcut(config.shortcuts.openSendDanmaku);
   }, [config.shortcuts.openSendDanmaku]);
 
-  async function saveShortcut() {
+  const [shortcutBusy, setShortcutBusy] = useState(false);
+  const pending = useRef(false);
+  const commands = {
+    toggleEditMode: "set_edit_mode_shortcut",
+    toggleOverlayWindow: "set_overlay_window_shortcut",
+    openSendDanmaku: "set_send_danmaku_shortcut",
+  };
+  async function apply(key: keyof typeof commands, shortcut: string) {
+    if (pending.current) return;
+    pending.current = true;
+    setShortcutBusy(true);
     setShortcutError("");
+    const command = commands[key];
+    const previous = config.shortcuts[key];
     try {
-      const result = await invoke<{ shortcut: string }>("set_edit_mode_shortcut", {
-        shortcut: draftShortcut,
-      });
-      await saveConfig((current) => ({
-        ...current,
-        shortcuts: {
-          ...current.shortcuts,
-          toggleEditMode: result.shortcut,
-        },
-      }));
+      const result = await invoke<{ shortcut: string }>(command, { shortcut });
+      try {
+        await saveConfig((current) => ({
+          ...current,
+          shortcuts: { ...current.shortcuts, [key]: result.shortcut },
+        }));
+      } catch (error) {
+        if (previous !== result.shortcut) {
+          try {
+            await invoke(command, { shortcut: previous });
+          } catch (restoreError) {
+            throw new Error(String(error) + "；恢复原快捷键失败：" + String(restoreError));
+          }
+        }
+        throw error;
+      }
+      const setDraft = {
+        toggleEditMode: setDraftShortcut,
+        toggleOverlayWindow: setDraftOverlayShortcut,
+        openSendDanmaku: setDraftSendShortcut,
+      }[key];
+      setDraft(result.shortcut);
     } catch (error) {
       setShortcutError(String(error));
-    }
-  }
-
-  async function saveOverlayShortcut() {
-    setShortcutError("");
-    try {
-      const result = await invoke<{ shortcut: string }>(
-        "set_overlay_window_shortcut",
-        {
-          shortcut: draftOverlayShortcut,
-        },
-      );
-      await saveConfig((current) => ({
-        ...current,
-        shortcuts: {
-          ...current.shortcuts,
-          toggleOverlayWindow: result.shortcut,
-        },
-      }));
-    } catch (error) {
-      setShortcutError(String(error));
-    }
-  }
-
-  async function saveSendShortcut() {
-    setShortcutError("");
-    try {
-      const result = await invoke<{ shortcut: string }>(
-        "set_send_danmaku_shortcut",
-        {
-          shortcut: draftSendShortcut,
-        },
-      );
-      await saveConfig((current) => ({
-        ...current,
-        shortcuts: {
-          ...current.shortcuts,
-          openSendDanmaku: result.shortcut,
-        },
-      }));
-    } catch (error) {
-      setShortcutError(String(error));
-    }
-  }
-
-  async function resetShortcut() {
-    setDraftShortcut(defaultShortcutLabel());
-    setShortcutError("");
-    try {
-      const result = await invoke<{ shortcut: string }>("set_edit_mode_shortcut", {
-        shortcut: defaultShortcutLabel(),
-      });
-      await saveConfig((current) => ({
-        ...current,
-        shortcuts: {
-          ...current.shortcuts,
-          toggleEditMode: result.shortcut,
-        },
-      }));
-    } catch (error) {
-      setShortcutError(String(error));
-    }
-  }
-
-  async function resetOverlayShortcut() {
-    setDraftOverlayShortcut(defaultOverlayShortcutLabel());
-    setShortcutError("");
-    try {
-      const result = await invoke<{ shortcut: string }>(
-        "set_overlay_window_shortcut",
-        {
-          shortcut: defaultOverlayShortcutLabel(),
-        },
-      );
-      await saveConfig((current) => ({
-        ...current,
-        shortcuts: {
-          ...current.shortcuts,
-          toggleOverlayWindow: result.shortcut,
-        },
-      }));
-    } catch (error) {
-      setShortcutError(String(error));
-    }
-  }
-
-  async function resetSendShortcut() {
-    setDraftSendShortcut(defaultSendDanmakuShortcutLabel());
-    setShortcutError("");
-    try {
-      const result = await invoke<{ shortcut: string }>(
-        "set_send_danmaku_shortcut",
-        {
-          shortcut: defaultSendDanmakuShortcutLabel(),
-        },
-      );
-      await saveConfig((current) => ({
-        ...current,
-        shortcuts: {
-          ...current.shortcuts,
-          openSendDanmaku: result.shortcut,
-        },
-      }));
-    } catch (error) {
-      setShortcutError(String(error));
+    } finally {
+      pending.current = false;
+      setShortcutBusy(false);
     }
   }
 
@@ -167,12 +89,13 @@ export function useShortcutSettings({
     draftOverlayShortcut,
     draftSendShortcut,
     draftShortcut,
-    resetOverlayShortcut,
-    resetSendShortcut,
-    resetShortcut,
-    saveOverlayShortcut,
-    saveSendShortcut,
-    saveShortcut,
+    shortcutBusy,
+    resetOverlayShortcut: () => apply("toggleOverlayWindow", defaultOverlayShortcutLabel()),
+    resetSendShortcut: () => apply("openSendDanmaku", defaultSendDanmakuShortcutLabel()),
+    resetShortcut: () => apply("toggleEditMode", defaultShortcutLabel()),
+    saveOverlayShortcut: () => apply("toggleOverlayWindow", draftOverlayShortcut),
+    saveSendShortcut: () => apply("openSendDanmaku", draftSendShortcut),
+    saveShortcut: () => apply("toggleEditMode", draftShortcut),
     setDraftOverlayShortcut,
     setDraftSendShortcut,
     setDraftShortcut,

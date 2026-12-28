@@ -72,7 +72,13 @@ export type AppearanceConfig = {
   scrollDuration: number;
   density: "low" | "medium" | "high";
   showUsername: boolean;
-  color: "white";
+  color: string;
+  selfColor: string;
+  verticalBackgroundColor: string;
+  verticalBackgroundOpacity: number;
+  verticalRadius: number;
+  verticalBorder: boolean;
+  verticalTopFade: boolean;
   messageFlow: MessageFlow;
   verticalOverflowPolicy: VerticalOverflowPolicy;
   /** 弹幕表情图片的缩放（0.5–2.0，默认 1.0；对齐 C# 老版 DanmakuEmoteScale）。 */
@@ -123,6 +129,7 @@ export type FilterRule = {
   operator: FilterOperator;
   value: string;
   action: FilterAction;
+  highlightColor?: string;
 };
 
 export type ShortcutConfig = {
@@ -201,6 +208,12 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
     density: "high",
     showUsername: false,
     color: "white",
+    selfColor: "#80e5da",
+    verticalBackgroundColor: "#08121f",
+    verticalBackgroundOpacity: 0.58,
+    verticalRadius: 10,
+    verticalBorder: true,
+    verticalTopFade: true,
     emoteScale: 1,
     messageFlow: "horizontal",
     verticalOverflowPolicy: "realtime",

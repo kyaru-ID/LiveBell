@@ -1,24 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { LiveMessage } from "../src/types/danmaku.ts";
 import {
+  createLiveMotion,
   isProtectedMessage,
-  resolveMessageDuration,
   resolveSuperChatDurationMultiplier,
 } from "../src/utils/danmakuRuntime.ts";
-
-function liveMessage(
-  kind: LiveMessage["kind"],
-  superChatPrice?: number,
-): LiveMessage {
-  return {
-    id: `test-${kind}-${String(superChatPrice)}`,
-    kind,
-    user: "测试用户",
-    text: "测试消息",
-    superChatPrice,
-  };
-}
 
 function assertDuration(actual: number, expected: number) {
   assert.ok(Math.abs(actual - expected) < 1e-9);
@@ -85,22 +71,21 @@ test("maps super chat price boundaries to duration multipliers", () => {
   }
 });
 
-test("keeps non-super-chat duration and sequence staggering unchanged", () => {
-  for (const kind of ["danmaku", "gift", "guard"] as const) {
-    assert.equal(resolveMessageDuration(liveMessage(kind), 12, 2), 14);
+test("keeps equal speed across ordinary message widths and adjusts time to clear each tail", () => {
+  const short = createLiveMotion(1080, 80, 20, 12);
+  const normal = createLiveMotion(1080, 240, 20, 12);
+  const long = createLiveMotion(1080, 600, 20, 12);
+  assertDuration(normal.duration, 12);
+  assert.ok(short.duration < normal.duration && normal.duration < long.duration);
+  for (const motion of [short, normal, long]) {
+    assertDuration(motion.speed, normal.speed);
+    assertDuration(motion.duration * motion.speed, motion.distance);
   }
-
-  const durations = [0, 1, 2].map((sequence) =>
-    resolveMessageDuration(liveMessage("super_chat", 1), 12, sequence),
-  );
-  durations.forEach((duration, index) => {
-    assertDuration(duration, [14.4, 15.6, 16.8][index]);
-  });
 });
 
 test("increases default super chat duration across all price tiers", () => {
   const durations = [1, 30, 50, 100, 500, 1000, 2000].map((price) =>
-    resolveMessageDuration(liveMessage("super_chat", price), 12, 0),
+    createLiveMotion(1080, 240, 20, 12, price).duration,
   );
 
   durations.forEach((duration, index) => {
@@ -116,7 +101,7 @@ test("increases default super chat duration across all price tiers", () => {
 
 test("caps high-price super chat duration at 45 seconds", () => {
   assert.equal(
-    resolveMessageDuration(liveMessage("super_chat", 2000), 24, 2),
+    createLiveMotion(1080, 240, 20, 24, 2000).duration,
     45,
   );
 });

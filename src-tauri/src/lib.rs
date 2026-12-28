@@ -1,6 +1,8 @@
 mod app_config;
 mod autostart;
 mod bilibili;
+#[cfg(windows)]
+mod bridge;
 mod config_merge;
 mod external_open;
 mod http_client;
@@ -43,6 +45,11 @@ async fn open_help_window(app: tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Chrome 启动的助手只转发消息，不能唤醒主窗口或初始化日志。
+    #[cfg(windows)]
+    if bridge::dispatch() {
+        return;
+    }
     let args = launch_args::LaunchArgs::from_env();
     // 实例身份先于一切初始化：单实例锁、开机自启注册表值、Toast 的 AUMID、开始菜单快捷方式
     // 都要在名字上加同一个后缀。正式版 LiveBell.exe 后缀为空（与老版本完全一致），
@@ -108,6 +115,8 @@ pub fn run() {
             window_control::setup(app).map_err(|e| format!("window_control: {e}"))?;
             tray::setup(app).map_err(|e| format!("tray: {e}"))?;
             bilibili::video::setup(app.handle());
+            #[cfg(windows)]
+            bridge::start(app.handle().clone());
 
             // --background（开机自启）只留托盘与开播监听，不弹主窗口。
             if args.background {
@@ -166,10 +175,17 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            bridge::chrome_rooms,
+            #[cfg(windows)]
+            bridge::chrome_connect,
+            #[cfg(windows)]
+            bridge::management::chrome_management,
             app_config::load_app_config,
             app_config::save_app_config,
             app_config::set_last_send_room_id,
             logging::open_log_dir,
+            logging::read_runtime_diagnostics,
             logging::export_diagnostics,
             system_fonts::list_system_fonts,
             set_click_through,

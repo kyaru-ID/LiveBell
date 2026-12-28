@@ -1,14 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppearanceConfig, MessageDisplayConfig } from "../../types/config";
+import { useRef } from "react";
+import { DEFAULT_APP_CONFIG, type AppearanceConfig, type MessageDisplayConfig } from "../../types/config";
 import type { VerticalFlowStatus } from "../../types/verticalFlow";
 import { Button, SegmentedControl, Toggle } from "../ui";
 import { ControlSlider } from "./ControlSlider";
+import { ColorSelector, DanmakuPreview, FontSelector } from "./DanmakuAppearance";
 import {
   DanmakuRecordingSettings,
   type DanmakuRecordingSettingsProps,
 } from "./DanmakuRecordingSettings";
 import {
-  DataValue,
   SettingsPage,
   SettingsRow,
   SettingsSection,
@@ -68,14 +69,14 @@ export function DisplaySettings({
   recording = null,
   verticalFlowStatus,
 }: DisplaySettingsProps) {
+  const recordingSection = useRef<HTMLDivElement>(null);
+  const defaults = DEFAULT_APP_CONFIG.appearance;
   const isVerticalFlow = appearance.messageFlow === "vertical";
   const isVerticalQueueNormal =
-    !verticalFlowStatus.active ||
-    (verticalFlowStatus.backlog === 0 &&
-      verticalFlowStatus.droppedTotal === 0);
+    !verticalFlowStatus.active || verticalFlowStatus.backlog === 0;
   const verticalQueueLabel = isVerticalQueueNormal
     ? "纵向队列正常"
-    : `积压 ${verticalFlowStatus.backlog} 条 · ${verticalFlowStatus.speedMultiplier}× 加速`;
+    : `积压 ${verticalFlowStatus.backlog} 条 · ${verticalFlowStatus.speedMultiplier}× ${verticalFlowStatus.speedMultiplier > 1 ? "加速" : "常速"}`;
   const messageTypeOptions: Array<{
     checked: boolean;
     label: string;
@@ -129,7 +130,12 @@ export function DisplaySettings({
         <StatusBanner title={displayConfigError} tone="danger" />
       ) : null}
 
-      <SettingsSection title="外观">
+      <SettingsSection title="外观" actions={recording && (
+        <Button size="sm" onClick={() => {
+          recordingSection.current?.focus();
+          recordingSection.current?.scrollIntoView?.({ block: "start" });
+        }}>录制设置</Button>
+      )}>
         <SettingsRow
           control={
             <SegmentedControl
@@ -142,6 +148,17 @@ export function DisplaySettings({
           }
           label="消息流模式"
         />
+        <DanmakuPreview appearance={appearance} showEmotes={messageDisplay.showEmotes} />
+        <FontSelector value={appearance.fontFamily}
+          onChange={(fontFamily) => onUpdateAppearance({ fontFamily })} />
+        <SettingsRow label="弹幕颜色" control={
+          <ColorSelector label="弹幕颜色" value={appearance.color}
+            onChange={(color) => onUpdateAppearance({ color })} />
+        } />
+        <SettingsRow label="自己的弹幕" control={
+          <ColorSelector label="自己的弹幕颜色" value={appearance.selfColor}
+            onChange={(selfColor) => onUpdateAppearance({ selfColor })} />
+        } />
         <ControlSlider
           label="字号"
           max={32}
@@ -152,7 +169,8 @@ export function DisplaySettings({
         />
         {/* 对齐 C# 老版：表情大小是在「字号 × 固定比例」上再乘一个系数，只影响表情本身。 */}
         <ControlSlider
-          description="只缩放表情图片，不改变字号"
+          description={messageDisplay.showEmotes ? "仅缩放直播间和收藏集大表情，小表情随字号变化" : "在下方「内容」中开启表情图片后生效"}
+          disabled={!messageDisplay.showEmotes}
           label="表情大小"
           max={200}
           min={50}
@@ -208,6 +226,34 @@ export function DisplaySettings({
         />
         {isVerticalFlow ? (
           <>
+            <SettingsRow label="聊天背景" control={
+              <ColorSelector label="聊天背景颜色" value={appearance.verticalBackgroundColor}
+                onChange={(verticalBackgroundColor) => onUpdateAppearance({ verticalBackgroundColor })} />
+            } />
+            <ControlSlider label="背景不透明度" max={100} min={0} suffix="%"
+              value={Math.round(appearance.verticalBackgroundOpacity * 100)}
+              onChange={(value) => onUpdateAppearance({ verticalBackgroundOpacity: value / 100 })} />
+            <ControlSlider label="背景圆角" max={32} min={0} suffix="px"
+              value={appearance.verticalRadius}
+              onChange={(verticalRadius) => onUpdateAppearance({ verticalRadius })} />
+            <SettingsRow label="面板边框"
+              description={appearance.verticalBackgroundOpacity === 0 ? "背景全透明时自动隐藏" : undefined}
+              control={<Toggle aria-label="面板边框" checked={appearance.verticalBorder}
+                disabled={appearance.verticalBackgroundOpacity === 0}
+                onCheckedChange={(verticalBorder) => onUpdateAppearance({ verticalBorder })} />} />
+            <SettingsRow label="顶部渐隐" control={
+              <Toggle aria-label="顶部渐隐" checked={appearance.verticalTopFade}
+                onCheckedChange={(verticalTopFade) => onUpdateAppearance({ verticalTopFade })} />
+            } />
+            <div className="flex justify-end px-4 pb-3">
+              <Button size="sm" onClick={() => onUpdateAppearance({
+                verticalBackgroundColor: defaults.verticalBackgroundColor,
+                verticalBackgroundOpacity: defaults.verticalBackgroundOpacity,
+                verticalRadius: defaults.verticalRadius,
+                verticalBorder: defaults.verticalBorder,
+                verticalTopFade: defaults.verticalTopFade,
+              })}>恢复默认面板外观</Button>
+            </div>
             <SettingsRow
               control={
                 <SegmentedControl
@@ -221,6 +267,9 @@ export function DisplaySettings({
                 />
               }
               label="过载策略"
+              description={appearance.verticalOverflowPolicy === "realtime"
+                ? "积压时优先显示最新消息，可能跳过较早的普通弹幕"
+                : "积压时加快显示，尽量保留消息，可能有延迟"}
             />
             <SettingsRow
               control={
@@ -241,10 +290,6 @@ export function DisplaySettings({
             />
           </>
         ) : null}
-        <SettingsRow
-          control={<DataValue>统一白色</DataValue>}
-          label="弹幕颜色"
-        />
       </SettingsSection>
 
       <SettingsSection title="内容">
@@ -274,7 +319,11 @@ export function DisplaySettings({
         </div>
       </SettingsSection>
 
-      {recording ? <DanmakuRecordingSettings {...recording} /> : null}
+      {recording && (
+        <div ref={recordingSection} tabIndex={-1} className="min-w-0 scroll-mt-4">
+          <DanmakuRecordingSettings {...recording} />
+        </div>
+      )}
 
       <SettingsSection title="重置">
         <div className="p-3">

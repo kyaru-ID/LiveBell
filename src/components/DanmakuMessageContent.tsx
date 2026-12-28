@@ -1,8 +1,27 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type {
   DisplayMessageItem,
+  HighlightRange,
   LiveMessageSegment,
 } from "../types/danmaku";
+import "../styles/danmaku-appearance.css";
+
+function markedText(text: string, marks?: HighlightRange[], offset = 0) {
+  if (!marks?.length) return text;
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const range of marks) {
+    if (range.end <= offset) continue;
+    if (range.start >= offset + text.length) break;
+    const start = Math.max(0, range.start - offset);
+    const end = Math.min(text.length, range.end - offset);
+    if (cursor < start) parts.push(text.slice(cursor, start));
+    parts.push(<span className="danmaku-keyword" key={start} style={{ color: range.color }}>{text.slice(start, end)}</span>);
+    cursor = end;
+  }
+  if (cursor < text.length) parts.push(text.slice(cursor));
+  return parts;
+}
 
 type Props = {
   item: DisplayMessageItem;
@@ -18,6 +37,8 @@ export function DanmakuMessageContent({
   const hasVisibleSegments =
     showEmotes && item.segments && item.segments.length > 0;
   const shouldShowUsername = showUsername || item.followedUser === true;
+  let offset = 0;
+  const marks = item.highlight?.ranges;
 
   if (item.kind === "super_chat") {
     return (
@@ -38,7 +59,7 @@ export function DanmakuMessageContent({
   }
 
   return (
-    <span className="danmaku-content">
+    <span className="danmaku-content" data-guard={item.kind === "guard" ? item.guardLevel : undefined}>
       <SourceLabel
         colorIndex={item.sourceColorIndex}
         label={item.sourceLabel}
@@ -46,17 +67,29 @@ export function DanmakuMessageContent({
       {shouldShowUsername && item.user ? (
         <span className="danmaku-user-prefix">{item.user}: </span>
       ) : null}
+      {item.kind === "gift" && item.giftIcon && (
+        <GiftIcon key={item.giftIcon} src={item.giftIcon} />
+      )}
       {hasVisibleSegments ? (
-        item.segments?.map((segment, index) => (
-          <DanmakuSegment segment={segment} key={`${item.id}-${index}`} />
-        ))
+        item.segments?.map((segment, index) => {
+          const start = offset;
+          offset += segment.text.length;
+          return <DanmakuSegment segment={segment} key={`${item.id}-${index}`} marks={marks} offset={start} />;
+        })
       ) : (
         <span className="danmaku-text-segment">
-          {stripRenderedUserPrefix(item, shouldShowUsername)}
+          {markedText(stripRenderedUserPrefix(item, shouldShowUsername), marks)}
         </span>
       )}
     </span>
   );
+}
+
+function GiftIcon({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return <img className="danmaku-gift-icon" alt="" referrerPolicy="no-referrer" draggable={false}
+    src={src} onError={() => setFailed(true)} />;
 }
 
 function SourceLabel({
@@ -96,13 +129,15 @@ function stripRenderedUserPrefix(
 
 type DanmakuSegmentProps = {
   segment: LiveMessageSegment;
+  marks?: HighlightRange[];
+  offset: number;
 };
 
-function DanmakuSegment({ segment }: DanmakuSegmentProps) {
+function DanmakuSegment({ segment, marks, offset }: DanmakuSegmentProps) {
   const [failed, setFailed] = useState(false);
 
   if (segment.type !== "emote" || !segment.url || failed) {
-    return <span className="danmaku-text-segment">{segment.text}</span>;
+    return <span className="danmaku-text-segment">{markedText(segment.text, marks, offset)}</span>;
   }
 
   return (

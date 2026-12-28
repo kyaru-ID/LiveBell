@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "LiveBell · 直播与视频弹幕",
+  "description": "在 LiveBell 里选择当前打开的 B 站直播间，或点击图标连接直播、跟随视频。",
+  "version": "1.0.0",
+  "minimum_chrome_version": "106",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2ykeVzh7koKUL+YpIEMGntelzinybJZ1GAp/vwj/oF/HT9lDYFUQOiUCk67qLkJJobrDr0ITpZ7kqvGbgy66AAPXgitqw13Qa46SuwjgKk40CWFxP0XrdTVbHIWpGX4pxkkXcJPNvu96FrQBAMz+AEOtfoMIHJH0S80oVO8RtpcgPJkTs6MQ+FSHXAJXffTO1Dfobo1HuRQZozO2OX0/2xqiz3HC/4GWlY4kRI3yylFnCPLYC9yn6gDOKK5rOaxSd7dWmErIKJ77zhQze+AFm9ACAlce++JtDyZLVT+eGeBj4vach/TJCGnOzO0VwwpqIuqhel0zIsXD9pXzpcmaowIDAQAB",
+  "permissions": [
+    "activeTab",
+    "nativeMessaging",
+    "scripting",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://live.bilibili.com/*"
+  ],
+  "incognito": "not_allowed",
+  "icons": {
+    "128": "icon.png"
+  },
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_title": "LiveBell · 连接直播间或跟随视频"
+  }
+}

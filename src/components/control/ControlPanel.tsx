@@ -19,6 +19,7 @@ import {
   type AppConfig,
 } from "../../types/config";
 import { AccountSettings } from "./AccountSettings";
+import { ChromeSettings } from "./ChromeSettings";
 import { AboutSettings } from "./AboutSettings";
 import { ControlShell } from "./ControlShell";
 import { ControlUpdateNotice } from "./ControlUpdateNotice";
@@ -73,7 +74,7 @@ export function ControlPanel({
     autoStartError,
     isAutoStartBusy,
     toggleAutoStart,
-  } = useAutoStart();
+  } = useAutoStart(activeTab === "startup");
   const filterRuntimeStatus = useFilterRuntimeStatus();
   const danmakuRecording = useDanmakuRecordingStatus();
   const verticalFlowStatus = useVerticalFlowStatus();
@@ -83,6 +84,7 @@ export function ControlPanel({
     resetAppearance,
     saveConfig,
     saveFilterRules,
+    updateFilter,
     updateAppearance,
     updateMessageDisplay,
     updateUpdateConfig,
@@ -149,6 +151,7 @@ export function ControlPanel({
     setDraftSendShortcut,
     setDraftShortcut,
     shortcutError,
+    shortcutBusy,
   } = useShortcutSettings({ config, saveConfig });
   const {
     apiTestError,
@@ -157,7 +160,9 @@ export function ControlPanel({
     isApiTesting,
     setExpandedApiStepKey,
     testApi,
-  } = useDiagnosticsPanel(draftRoomId);
+    diagnosticRoomId,
+    setDiagnosticRoomId,
+  } = useDiagnosticsPanel(config.roomId);
 
   useEffect(() => {
     setDraftRoomId(config.roomId);
@@ -335,6 +340,7 @@ export function ControlPanel({
             onUpdateMessageDisplay={updateDisplayMessageConfig}
             recording={{
               commandError: danmakuRecording.commandError,
+              saving: danmakuRecording.saving,
               onEnabledChange: danmakuRecording.setEnabled,
               onOpenDirectory: danmakuRecording.openDirectory,
               onRetry: danmakuRecording.retry,
@@ -343,6 +349,8 @@ export function ControlPanel({
             verticalFlowStatus={verticalFlowStatus}
           />
         ) : null}
+
+        {activeTab === "extensions" && <ChromeSettings />}
 
         {activeTab === "account" ? (
           <AccountSettings
@@ -360,6 +368,8 @@ export function ControlPanel({
 
         {activeTab === "filter" ? (
           <FilterSettings
+            config={config}
+            onBlockedWordsChange={(blockedWords) => updateFilter({ blockedWords })}
             onRulesChange={saveFilterRules}
             roomLabels={roomLabels}
             rules={config.filter.rules}
@@ -378,6 +388,7 @@ export function ControlPanel({
 
         {activeTab === "shortcuts" ? (
           <ShortcutSettings
+            busy={shortcutBusy}
             draftShortcut={draftShortcut}
             draftOverlayShortcut={draftOverlayShortcut}
             draftSendShortcut={draftSendShortcut}
@@ -398,7 +409,8 @@ export function ControlPanel({
           <DiagnosticsSettings
             apiTestError={apiTestError}
             apiTestSteps={apiTestSteps}
-            draftRoomId={draftRoomId}
+            draftRoomId={diagnosticRoomId}
+            onRoomIdChange={setDiagnosticRoomId}
             expandedApiStepKey={expandedApiStepKey}
             isApiTesting={isApiTesting}
             mockPanelEnabled={config.mockPanelEnabled}

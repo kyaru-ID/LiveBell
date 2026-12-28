@@ -16,8 +16,10 @@ const BASE_PER_FLUSH: Record<AppearanceConfig["density"], number> = {
 export function verticalSpeedMultiplier(
   queue: QueuedLiveMessage[],
   now: number,
+  videoPaused = false,
 ): VerticalSpeedMultiplier {
-  const wait = queue.length === 0 ? 0 : Math.max(0, now - queue[0].queuedAt);
+  const first = videoPaused ? queue.find(message => !message.isVideo) : queue[0];
+  const wait = first ? Math.max(0, now - first.queuedAt) : 0;
   if (wait >= 30_000) return 8;
   if (wait >= 10_000) return 4;
   if (wait >= 2_000) return 2;
@@ -29,17 +31,25 @@ export function verticalFlushLimit(
   policy: VerticalOverflowPolicy,
   queue: QueuedLiveMessage[],
   now: number,
+  videoPaused = false,
 ) {
   const multiplier =
-    policy === "complete" ? verticalSpeedMultiplier(queue, now) : 1;
+    policy === "complete" ? verticalSpeedMultiplier(queue, now, videoPaused) : 1;
   return BASE_PER_FLUSH[density] * multiplier;
 }
 
 export function takeVerticalMessages(
   queue: QueuedLiveMessage[],
   limit: number,
+  videoPaused = false,
 ) {
-  return queue.splice(0, Math.max(0, limit));
+  if (!videoPaused) return queue.splice(0, Math.max(0, limit));
+  const result: QueuedLiveMessage[] = [];
+  for (let index = 0; index < queue.length && result.length < limit;) {
+    if (queue[index].isVideo) index++;
+    else result.push(queue.splice(index, 1)[0]);
+  }
+  return result;
 }
 
 export function enqueueVerticalMessages(

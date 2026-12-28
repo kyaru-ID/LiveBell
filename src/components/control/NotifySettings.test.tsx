@@ -4,6 +4,20 @@ import { expect, test, vi } from "vitest";
 import { DEFAULT_APP_CONFIG } from "../../types/config";
 import { NotifySettings } from "./NotifySettings";
 
+test("异步读取的提醒配置同步到输入框，但不覆盖尚未保存的编辑", () => {
+  const page = (interval: number, duration: number) => <NotifySettings
+    config={{ ...DEFAULT_APP_CONFIG, notification: { ...DEFAULT_APP_CONFIG.notification,
+      monitorIntervalSeconds: interval, notificationDurationSeconds: duration } }}
+    onUpdateNotification={vi.fn()} />;
+  const { rerender } = render(page(5, 8));
+  rerender(page(30, 12));
+  expect(screen.getByLabelText("检测间隔")).toHaveValue(30);
+  fireEvent.change(screen.getByLabelText("检测间隔"), { target: { value: "21" } });
+  rerender(page(15, 18));
+  expect(screen.getByLabelText("检测间隔")).toHaveValue(21);
+  expect(screen.getByLabelText("停留时长")).toHaveValue(18);
+});
+
 test("保存完成前显示忙碌状态，成功后才显示已保存", async () => {
   let finish!: () => void;
   const pending = new Promise<void>((resolve) => { finish = resolve; });

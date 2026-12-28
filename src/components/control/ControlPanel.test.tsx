@@ -178,6 +178,8 @@ test("wires recording status and commands without optimistic toggles", async () 
 
   await user.click(screen.getByRole("button", { name: "弹幕显示" }));
 
+  await user.click(screen.getByRole("button", { name: "录制设置" }));
+  expect(document.activeElement).toContainElement(screen.getByRole("region", { name: "本地记录" }));
   expect(
     await screen.findByText(/暂停期间的消息不会补写/),
   ).toBeVisible();
@@ -201,6 +203,29 @@ test("wires recording status and commands without optimistic toggles", async () 
     payload: { enabled: false },
   });
   expect(toggle).toHaveAttribute("aria-checked", "true");
+});
+
+test("保存屏蔽词时去重、忽略空行并保留原有规则", async () => {
+  const user = userEvent.setup();
+  const onConfigChange = vi.fn();
+  mockIPC((command, payload) => {
+    if (command === "auth_get_status") return { isLoggedIn: false };
+    if (command === "get_filter_runtime_status") return { rooms: [] };
+    if (command === "get_danmaku_recording_status") return EMPTY_DANMAKU_RECORDING_STATUS;
+    if (command === "save_app_config") return (payload as { config: AppConfig }).config;
+    throw new Error(command);
+  });
+  const config: AppConfig = {
+    ...DEFAULT_APP_CONFIG, update: { checkOnStartup: false },
+    filter: { blockedWords: ["已有"], rules: [{ id: "follow", enabled: true, name: "关注", action: "highlight",
+      target: "senderUid", operator: "equals", value: "42" }] },
+  };
+  render(<ControlPanel config={config} onConfigChange={onConfigChange} />);
+  await user.click(screen.getByRole("button", { name: "过滤规则" }));
+  await user.click(screen.getByText(/屏蔽词 · 1 个/));
+  await user.type(screen.getByRole("textbox", { name: "屏蔽词" }), "{Enter} 新词  {Enter}{Enter}已有");
+  await user.click(screen.getByRole("button", { name: "保存屏蔽词" }));
+  expect(onConfigChange).toHaveBeenCalledWith({ ...config, filter: { ...config.filter, blockedWords: ["已有", "新词"] } });
 });
 
 test("persists light theme from the header action", async () => {

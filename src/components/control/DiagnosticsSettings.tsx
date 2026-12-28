@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { classNames } from "../../utils/classNames";
-import { Button, Toggle } from "../ui";
+import { Button, Input, Toggle } from "../ui";
+import { useSettingsAction } from "../../hooks/control/useSettingsAction";
+import { RuntimeDiagnostics } from "./RuntimeDiagnostics";
 import {
   DataValue,
   SettingsPage,
@@ -24,6 +26,7 @@ type DiagnosticsSettingsProps = {
   apiTestError: string;
   apiTestSteps: ApiTestStep[];
   draftRoomId: string;
+  onRoomIdChange: (roomId: string) => void;
   expandedApiStepKey: string | null;
   isApiTesting: boolean;
   mockPanelEnabled: boolean;
@@ -36,6 +39,7 @@ export function DiagnosticsSettings({
   apiTestError,
   apiTestSteps,
   draftRoomId,
+  onRoomIdChange,
   expandedApiStepKey,
   isApiTesting,
   mockPanelEnabled,
@@ -47,6 +51,8 @@ export function DiagnosticsSettings({
   const [exportMessage, setExportMessage] = useState("");
   const [isRefreshingAvatars, setIsRefreshingAvatars] = useState(false);
   const [avatarMessage, setAvatarMessage] = useState("");
+  const mock = useSettingsAction();
+  const logs = useSettingsAction();
 
   async function exportDiagnostics() {
     setIsExporting(true);
@@ -81,7 +87,7 @@ export function DiagnosticsSettings({
   return (
     <SettingsPage>
       <SettingsSection
-        description="只影响当前运行会话中的测试入口"
+        description="开关会保存到本机，下次启动时仍生效"
         title="开发者工具"
       >
         <SettingsRow
@@ -89,7 +95,8 @@ export function DiagnosticsSettings({
             <Toggle
               aria-label="Mock 弹幕"
               checked={mockPanelEnabled}
-              onCheckedChange={onMockPanelToggle}
+              disabled={mock.busy}
+              onCheckedChange={(enabled) => void mock.run(() => onMockPanelToggle(enabled))}
             />
           }
           description="启用后可在编辑模式下生成模拟弹幕，用于测试渲染效果"
@@ -97,16 +104,19 @@ export function DiagnosticsSettings({
         />
       </SettingsSection>
 
+      {mock.error && <StatusBanner title="Mock 设置保存失败" description={mock.error} tone="danger" />}
       <SettingsSection
-        description="检查当前直播间的真实连接链路"
+        description="输入房间号检查连接，不会切换当前直播间或修改关注列表"
         title="API 诊断"
       >
         <SettingsRow
           control={
-            <DataValue>{draftRoomId.trim() || "未填写"}</DataValue>
+            <Input id="diagnostics-room" inputMode="numeric" placeholder="输入房间号"
+              disabled={isApiTesting} value={draftRoomId}
+              onChange={(event) => onRoomIdChange(event.currentTarget.value)} />
           }
-          description="测试将使用此房间号"
-          label="直播间"
+          htmlFor="diagnostics-room"
+          label="测试房间号"
         />
         <SettingsRow
           control={
@@ -117,7 +127,7 @@ export function DiagnosticsSettings({
               >
                 {isApiTesting ? "测试中" : "测试 API"}
               </Button>
-              <Button onClick={() => invoke("open_log_dir")}>
+              <Button disabled={logs.busy} onClick={() => void logs.run(() => invoke("open_log_dir"))}>
                 打开日志目录
               </Button>
               <Button disabled={isExporting} onClick={exportDiagnostics}>
@@ -129,6 +139,7 @@ export function DiagnosticsSettings({
           label="操作"
         />
 
+        {logs.error && <StatusBanner title="无法打开日志目录" description={logs.error} tone="danger" />}
         {apiTestSteps.length > 0 ? (
           <div className="settings-scroll-list grid content-start gap-2 border-t border-drift-line p-2">
             {apiTestSteps.map((step) => {
@@ -175,6 +186,7 @@ export function DiagnosticsSettings({
         ) : null}
       </SettingsSection>
 
+      <RuntimeDiagnostics />
       <SettingsSection
         description="清空本地头像缓存，并重新获取所有关注主播的头像"
         title="头像缓存"

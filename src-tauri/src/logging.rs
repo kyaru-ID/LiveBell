@@ -8,6 +8,50 @@ use tauri_plugin_opener::OpenerExt;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::EnvFilter;
 
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeDiagnostics {
+    version: &'static str,
+    os: &'static str,
+    arch: &'static str,
+    uptime_seconds: u64,
+    log_tail: String,
+}
+
+#[tauri::command]
+pub(crate) fn read_runtime_diagnostics(
+    window: tauri::WebviewWindow,
+) -> Result<RuntimeDiagnostics, String> {
+    if window.label() != "control" {
+        return Err("只能在设置窗口查看运行信息".into());
+    }
+    let log_tail = match crate::portable::logs_dir().and_then(|path| recent_logs(&path)) {
+        Ok(logs) => {
+            let mut lines: Vec<_> = logs
+                .lines()
+                .rev()
+                .take(40)
+                .map(|line| line.chars().take(500).collect::<String>())
+                .collect();
+            lines.reverse();
+            lines.join("\n")
+        }
+        Err(error) => format!("日志读取失败：{error}"),
+    };
+    Ok(RuntimeDiagnostics {
+        version: env!("CARGO_PKG_VERSION"),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        uptime_seconds: STARTED
+            .get()
+            .map(|time| time.elapsed().as_secs())
+            .unwrap_or_default(),
+        log_tail,
+    })
+}
+
 fn recent_logs(directory: &Path) -> Result<String, String> {
     const MAX_BYTES: u64 = 1024 * 1024;
     let mut files = fs::read_dir(directory)
@@ -93,6 +137,7 @@ mod tests {
 }
 
 pub fn init(_app: &AppHandle) -> Result<(), String> {
+    let _ = STARTED.set(std::time::Instant::now());
     let log_dir = crate::portable::logs_dir()?;
     crate::portable::ensure_dir(&log_dir)?;
 

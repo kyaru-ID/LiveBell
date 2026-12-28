@@ -130,6 +130,12 @@ pub struct AppearanceConfig {
     pub density: String,
     pub show_username: bool,
     pub color: String,
+    pub self_color: String,
+    pub vertical_background_color: String,
+    pub vertical_background_opacity: f64,
+    pub vertical_radius: u32,
+    pub vertical_border: bool,
+    pub vertical_top_fade: bool,
     pub message_flow: String,
     pub vertical_overflow_policy: String,
     /// 弹幕表情图片的缩放（0.5–2.0，默认 1.0；对齐 C# 老版 DanmakuEmoteScale）。
@@ -172,6 +178,8 @@ pub struct FilterRule {
     pub operator: String,
     pub value: String,
     pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight_color: Option<String>,
 }
 
 impl Default for FilterRule {
@@ -184,6 +192,7 @@ impl Default for FilterRule {
             operator: "contains".to_string(),
             value: String::new(),
             action: "hide".to_string(),
+            highlight_color: None,
         }
     }
 }
@@ -207,6 +216,12 @@ impl Default for AppearanceConfig {
             density: "high".to_string(),
             show_username: false,
             color: "white".to_string(),
+            self_color: "#80e5da".to_string(),
+            vertical_background_color: "#08121f".to_string(),
+            vertical_background_opacity: 0.58,
+            vertical_radius: 10,
+            vertical_border: true,
+            vertical_top_fade: true,
             message_flow: "horizontal".to_string(),
             vertical_overflow_policy: "realtime".to_string(),
             emote_scale: 1.0,
@@ -723,7 +738,39 @@ fn normalize_loaded_app_config(config: &mut AppConfig) -> usize {
     normalize_app_config(config)
 }
 
+fn valid_color(value: &str) -> bool {
+    value.len() == 7
+        && value.starts_with('#')
+        && value.bytes().skip(1).all(|c| c.is_ascii_hexdigit())
+}
+
 fn normalize_app_config(config: &mut AppConfig) -> usize {
+    let appearance = &mut config.appearance;
+    if appearance.color != "white" && !valid_color(&appearance.color) {
+        appearance.color = "white".into();
+    }
+    if !valid_color(&appearance.self_color) {
+        appearance.self_color = AppearanceConfig::default().self_color;
+    }
+    if !valid_color(&appearance.vertical_background_color) {
+        appearance.vertical_background_color =
+            AppearanceConfig::default().vertical_background_color;
+    }
+    appearance.vertical_background_opacity = if appearance.vertical_background_opacity.is_finite() {
+        appearance.vertical_background_opacity.clamp(0.0, 1.0)
+    } else {
+        AppearanceConfig::default().vertical_background_opacity
+    };
+    appearance.vertical_radius = appearance.vertical_radius.min(32);
+    for rule in &mut config.filter.rules {
+        if rule
+            .highlight_color
+            .as_deref()
+            .is_some_and(|color| !valid_color(color))
+        {
+            rule.highlight_color = None;
+        }
+    }
     if config.appearance.font_family.trim().is_empty() {
         config.appearance.font_family = default_font_family();
     }
@@ -1297,6 +1344,25 @@ mod tests {
     }
 
     #[test]
+    fn appearance_colors_survive_old_configuration_and_invalid_values() {
+        let mut config: AppConfig = serde_json::from_value(json!({
+            "appearance": { "color":"white", "verticalRadius": 90, "verticalBackgroundOpacity": -1.0 },
+            "filter":{"rules":[{"highlightColor":"#12FA74"},{"highlightColor":"invalid"}]}
+        }))
+        .unwrap();
+        normalize_app_config(&mut config);
+        let saved = serde_json::to_value(config).unwrap();
+        assert_eq!(saved["appearance"]["color"], "white");
+        assert_eq!(saved["appearance"]["selfColor"], "#80e5da");
+        assert_eq!(saved["appearance"]["verticalRadius"], 32);
+        assert_eq!(saved["appearance"]["verticalBackgroundOpacity"], 0.0);
+        assert_eq!(saved["appearance"]["verticalBorder"], true);
+        assert_eq!(saved["appearance"]["verticalTopFade"], true);
+        assert_eq!(saved["filter"]["rules"][0]["highlightColor"], "#12FA74");
+        assert!(saved["filter"]["rules"][1].get("highlightColor").is_none());
+    }
+
+    #[test]
     fn old_appearance_config_defaults_font_family_to_system() {
         let config: AppConfig = serde_json::from_value(json!({
             "appearance": {
@@ -1371,6 +1437,8 @@ mod tests {
         let mut config: AppConfig = serde_json::from_value(json!({
             "appearance": {
                 "messageFlow": "vertical",
+                "verticalBorder": false,
+                "verticalTopFade": false,
                 "verticalOverflowPolicy": "complete"
             }
         }))
@@ -1380,6 +1448,9 @@ mod tests {
 
         assert_eq!(config.appearance.message_flow, "vertical");
         assert_eq!(config.appearance.vertical_overflow_policy, "complete");
+        let saved = serde_json::to_value(config).unwrap();
+        assert_eq!(saved["appearance"]["verticalBorder"], false);
+        assert_eq!(saved["appearance"]["verticalTopFade"], false);
     }
 
     #[test]

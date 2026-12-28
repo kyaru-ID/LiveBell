@@ -1,0 +1,100 @@
+.danmaku,
+.vertical-chat-message {
+  font-family: var(--danmaku-font-family, inherit);
+}
+
+.danmaku.danmaku-danmaku,
+.vertical-chat-message.vertical-chat-danmaku {
+  color: var(--danmaku-text-color, #fff);
+}
+
+.danmaku.danmaku-danmaku.is-self,
+.vertical-chat-message.vertical-chat-danmaku.is-self {
+  color: var(--danmaku-self-color, #80e5da);
+}
+
+section.vertical-chat-overlay {
+  background: var(--danmaku-vertical-background, rgba(8, 18, 31, .58));
+  border-radius: var(--danmaku-vertical-radius, 10px);
+}
+
+.danmaku.is-highlighted .danmaku-content,
+.filter-sample:not(.is-vertical).is-highlighted .danmaku-content {
+  background: color-mix(in srgb, var(--danmaku-highlight, #ffcd67) 16%, #0d1522a8);
+  border-radius: 1em;
+  box-shadow: 0 0 0 .16em color-mix(in srgb, var(--danmaku-highlight, #ffcd67) 16%, #0d1522a8);
+  text-shadow: 0 1px 3px #000, 0 0 4px #000a;
+}
+
+article.vertical-chat-message:is(.is-followed, .is-highlighted),
+.filter-sample.is-vertical:is(.is-followed, .is-highlighted) {
+  box-shadow: inset 3px 0 0 var(--danmaku-accent, #ffcd67);
+  background-image: linear-gradient(to right, color-mix(in srgb, var(--danmaku-accent, #ffcd67) 20%, transparent), transparent 80%);
+}
+
+.danmaku-content .danmaku-keyword {
+  text-shadow: 0 1px 3px #000, 0 0 4px currentColor;
+}
+
+div.danmaku.is-followed::before {
+  background: var(--danmaku-follow, #ff6fbe);
+  box-shadow: 0 0 .25em var(--danmaku-follow, #ff6fbe);
+}
+
+:is(.danmaku, .vertical-chat-message, .filter-sample).is-followed :is(.danmaku-content, .danmaku-super-chat-content) .danmaku-user-prefix {
+  color: var(--danmaku-follow, #ff6fbe);
+}
+
+.filter-sample {
+  font-family: var(--danmaku-font-family);
+  color: var(--danmaku-text-color);
+  overflow-wrap: anywhere;
+}
+.filter-sample.is-vertical {
+  padding: 6px 8px;
+  background-color: var(--danmaku-vertical-background);
+  border-radius: var(--danmaku-vertical-radius);
+}
+.filter-sample:not(.is-vertical).is-followed {
+  border-left: 3px solid var(--danmaku-follow);
+  padding-left: .4em;
+}
+.filter-sample .danmaku-content { display: inline; line-height: 1.5; }
+.filter-sample .danmaku-text-segment { display: inline; }
+
+.danmaku-gift-icon {
+  display: inline-block;
+  width: 1.15em;
+  height: 1.15em;
+  object-fit: contain;
+  vertical-align: -.18em;
+  filter: drop-shadow(0 1px 2px #0008);
+}
+
+/* 不增加滚动轨道占用宽度，光带仅在消息内部移动。 */
+.danmaku-content[data-guard] {
+  position: relative;
+  border-radius: .25em;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--guard-accent) 45%, #071629a8), #07162933);
+  box-shadow: inset 0 -2px var(--guard-accent);
+}
+.danmaku-content[data-guard="1"] { --guard-accent: #ffac7b; --guard-duration: 1.6s; }
+.danmaku-content[data-guard="2"] { --guard-accent: #d0a8ff; --guard-duration: 1.3s; }
+.danmaku-content[data-guard="3"] { --guard-accent: #73dcff; --guard-duration: 1s; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .danmaku-content[data-guard]::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(110deg, transparent 35%, var(--guard-accent) 50%, transparent 65%) 100% 0 / 300% 100%;
+    opacity: 0;
+    animation: guard-shimmer var(--guard-duration) ease-in-out .4s 2;
+  }
+  @keyframes guard-shimmer {
+    45% { opacity: .65; }
+    to { background-position: 0 0; }
+  }
+}

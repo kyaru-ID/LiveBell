@@ -1,7 +1,16 @@
+import { useState } from "react";
+import { MOCK_BURST_SIZE, MOCK_MAX_RATE, weightSum, type ManualMock, type MockSettings } from "../data/mockDanmaku";
+import { ManualSimulation, MockNumber, MockScenarios } from "./MockControls";
 import { classNames } from "../utils/classNames";
 import { Button } from "./ui";
 
-type MockDanmakuPanelProps = {
+export type MockDanmakuPanelProps = {
+  settings?: MockSettings;
+  elapsed?: number;
+  blocked?: boolean;
+  onSettings?: (settings: MockSettings) => void;
+  onManual?: (input: ManualMock) => void;
+  onClear?: () => void;
   active: boolean;
   className?: string;
   /** 视频弹幕进度条占了一栏时，面板整体上移让位。 */
@@ -24,7 +33,16 @@ export function MockDanmakuPanel({
   onStop,
   onRateChange,
   onBurst,
+  settings,
+  elapsed,
+  blocked,
+  onSettings,
+  onManual,
+  onClear,
 }: MockDanmakuPanelProps) {
+  const [manual, setManual] = useState(false);
+  const empty = !!settings && !weightSum(settings.weights);
+  const currentRate = settings?.rate ?? rate;
   return (
     <section
       aria-label="Mock 弹幕控制"
@@ -34,15 +52,40 @@ export function MockDanmakuPanel({
         raised ? "is-raised" : "",
       )}
     >
-      <header>
+      <header className="flex items-center justify-between gap-2">
         <strong className="drift-theme-transition text-[11px] font-semibold text-[var(--drift-ui-signal-text)]">
           Mock 弹幕
         </strong>
+        {onClear && !blocked && <Button size="sm" variant="ghost" onClick={onClear}>清屏</Button>}
+        {onManual && !blocked && <Button size="sm" variant="ghost" onClick={() => setManual(value => !value)}>
+          {manual ? "自动模拟" : "单条模拟"}
+        </Button>}
       </header>
 
-      <div className="grid grid-cols-2 gap-1.5">
+      {blocked && <span className="text-xs" role="status">断开直播和视频后可模拟</span>}
+      <div hidden={blocked}>
+      {onManual && <div hidden={!manual}><ManualSimulation onManual={onManual} /></div>}
+      <div hidden={manual}>
+      {settings && onSettings && <MockScenarios settings={settings} onChange={onSettings} />}
+      <div className="mock-controls mock-rate mt-2">
+        速率
+        <input
+          aria-label="Mock 弹幕速率"
+          className="overlay-mock-slider w-full accent-[var(--drift-ui-signal)]"
+          max={MOCK_MAX_RATE}
+          min="1"
+          onChange={event => onRateChange(Number(event.currentTarget.value))}
+          step="1"
+          type="range"
+          value={currentRate}
+        />
+        <MockNumber rate label="每秒条数" value={currentRate} onChange={onRateChange} />
+        条/秒
+      </div>
+      <div className="my-2 grid grid-cols-2 gap-1.5">
         <Button
           aria-label={active ? "停止 Mock" : "启动 Mock"}
+          disabled={!active && empty}
           className="!border-[var(--drift-ui-border)] !bg-[var(--drift-ui-raised)] !text-[var(--drift-ui-ink-soft)] !shadow-none hover:!border-[var(--drift-ui-border-strong)] hover:!bg-[var(--drift-ui-overlay-button-hover)] hover:!text-[var(--drift-ui-ink)] focus-visible:!ring-[color-mix(in_srgb,var(--drift-ui-signal)_25%,transparent)]"
           onClick={active ? onStop : onStart}
           size="sm"
@@ -52,37 +95,19 @@ export function MockDanmakuPanel({
         </Button>
         <Button
           aria-label="模拟弹幕爆发"
+          disabled={empty}
           className="!border-[var(--drift-ui-border)] !bg-[var(--drift-ui-raised)] !text-[var(--drift-ui-ink-soft)] !shadow-none hover:!border-[var(--drift-ui-border-strong)] hover:!bg-[var(--drift-ui-overlay-button-hover)] hover:!text-[var(--drift-ui-ink)] focus-visible:!ring-[color-mix(in_srgb,var(--drift-ui-signal)_25%,transparent)]"
           onClick={onBurst}
           size="sm"
           variant="secondary"
         >
-          模拟爆发
+          爆发 {MOCK_BURST_SIZE} 条
         </Button>
       </div>
 
-      <label className="grid grid-cols-[36px_minmax(0,1fr)_48px] items-center gap-1.5">
-        <span className="drift-theme-transition text-[11px] text-[var(--drift-ui-overlay-auxiliary)]">
-          速率
-        </span>
-        <input
-          aria-label="Mock 弹幕速率"
-          className="overlay-mock-slider w-full accent-[var(--drift-ui-signal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--drift-ui-signal)_25%,transparent)]"
-          max="200"
-          min="5"
-          onChange={(event) =>
-            onRateChange(Number(event.currentTarget.value))
-          }
-          step="5"
-          type="range"
-          value={rate}
-        />
-        <strong className="drift-data-text drift-theme-transition text-right text-[10px] font-medium text-[var(--drift-ui-overlay-auxiliary)]">
-          {rate} 条/秒
-        </strong>
-      </label>
+      </div>
 
-      <footer className="flex items-center gap-1.5">
+      <footer className="flex flex-wrap items-center gap-1.5">
         <span
           className={classNames(
             "drift-theme-transition size-1.5 shrink-0 rounded-full",
@@ -94,10 +119,13 @@ export function MockDanmakuPanel({
         <span className="drift-theme-transition text-[11px] text-[var(--drift-ui-overlay-auxiliary)]">
           {active ? "运行中" : "已停止"}
         </span>
+        {elapsed !== undefined && (active || elapsed > 0) && <span className="text-[11px]">{elapsed} 秒</span>}
+        {active && manual && <Button size="sm" onClick={onStop}>停止</Button>}
         <span className="drift-data-text drift-theme-transition ml-auto text-[10px] text-[var(--drift-ui-muted)]">
           已生成 {totalGenerated.toLocaleString()} 条
         </span>
       </footer>
+      </div>
     </section>
   );
 }

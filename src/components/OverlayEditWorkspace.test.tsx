@@ -107,6 +107,24 @@ test("renders the scoped workspace without mock when disabled", () => {
   expect(screen.queryByText("Mock")).not.toBeInTheDocument();
 });
 
+test("收起模拟面板不停止模拟，展开后保留单条模拟草稿", async () => {
+  const user = userEvent.setup();
+  const onStop = vi.fn();
+  render(<OverlayEditWorkspace {...props({ mock: {
+    active: true, rate: 5, totalGenerated: 14, onStop, onStart: vi.fn(),
+    onBurst: vi.fn(), onRateChange: vi.fn(), onManual: vi.fn(),
+  } })} />);
+  const toggle = screen.getByRole("button", { name: "模拟弹幕" });
+  await user.click(screen.getByRole("button", { name: "单条模拟" }));
+  await user.type(screen.getByLabelText("模拟昵称"), "小满");
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(onStop).not.toHaveBeenCalled();
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByLabelText("模拟昵称")).toHaveValue("小满");
+});
+
 test("forwards drag and four resize directions", () => {
   const onResizeStart = vi.fn();
   const viewProps = props({ onResizeStart });

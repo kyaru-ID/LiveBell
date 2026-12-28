@@ -9,6 +9,10 @@ _backup*/
 # 便携模式的数据目录（含 B 站登录 Cookie，绝不能入库）
 /Data/
 
+# Chrome 助手注册文件包含本机可执行文件绝对路径
+livebell-chrome.json
+livebell-chrome-host.json
+
 # ===== Rust / Tauri 版 =====
 # 日志
 logs

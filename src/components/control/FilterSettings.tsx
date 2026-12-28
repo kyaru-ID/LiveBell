@@ -1,17 +1,25 @@
-import { useState } from "react";
-import type {
-  FilterAction,
-  FilterOperator,
-  FilterRule,
-  FilterTarget,
+import { useRef, useState } from "react";
+import {
+  DEFAULT_APP_CONFIG,
+  type AppConfig,
+  type FilterAction,
+  type FilterOperator,
+  type FilterRule,
+  type FilterTarget,
 } from "../../types/config";
 import type { FilterRuntimeStatus } from "../../types/filterRuntime";
 import { classNames } from "../../utils/classNames";
+import { createRuleId, ruleColor } from "../../utils/filterRules";
+import { ColorSelector } from "./DanmakuAppearance";
+import { BlockedWordsEditor } from "./BlockedWordsEditor";
+import { FilterRuleTester, HighlightPreview } from "./FilterRuleTester";
 import { Button, Input, Select, Toggle } from "../ui";
 import { EmptyState, SettingsPage, SettingsSection } from "./settings-ui";
 
 type FilterSettingsProps = {
-  onRulesChange: (rules: FilterRule[]) => void;
+  config?: AppConfig;
+  onBlockedWordsChange?: (words: string[]) => void | Promise<void>;
+  onRulesChange: (rules: FilterRule[]) => void | Promise<void>;
   roomLabels?: ReadonlyMap<number, string>;
   rules: FilterRule[];
   runtimeStatus: FilterRuntimeStatus;
@@ -55,6 +63,8 @@ function isFollowedUserRule(rule: FilterRule) {
 }
 
 export function FilterSettings({
+  config = DEFAULT_APP_CONFIG,
+  onBlockedWordsChange,
   onRulesChange,
   roomLabels,
   rules,
@@ -66,6 +76,13 @@ export function FilterSettings({
   const [value, setValue] = useState("");
   const [name, setName] = useState("");
   const [ruleError, setRuleError] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [editingId, setEditingId] = useState<string>();
+  const [highlightColor, setHighlightColor] = useState<string>();
+  const editing = rules.find(rule => rule.id === editingId);
+  const form = useRef<HTMLDivElement>(null);
   const enabledFanRuleIds = new Set(
     rules
       .filter(
@@ -82,6 +99,7 @@ export function FilterSettings({
   function changeTarget(nextTarget: FilterTarget) {
     setTarget(nextTarget);
     setRuleError("");
+    if (target === "currentRoomFanMedal") setValue("");
     if (nextTarget === "senderUid") {
       setOperator("equals");
     } else if (nextTarget === "currentRoomFanMedal") {
@@ -90,39 +108,69 @@ export function FilterSettings({
     }
   }
 
-  function addRule() {
+  function setDraft(rule?: FilterRule) {
+    setEditingId(rule?.id);
+    setTarget(rule?.target ?? "text");
+    setOperator(rule?.operator ?? "contains");
+    setAction(rule?.action ?? "hide");
+    setValue(rule?.value ?? "");
+    setName(rule?.name ?? "");
+    setHighlightColor(rule?.highlightColor);
+    setRuleError("");
+    if (rule) form.current?.scrollIntoView?.({ block: "start" });
+  }
+
+  async function persist(save: () => void | Promise<void>) {
+    if (saving) return false;
+    setSaving(true);
+    setSaveError("");
+    try {
+      await save();
+      return true;
+    } catch {
+      setSaveError("过滤设置保存失败，已保留原设置，请重试。");
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const saveRules = (next: FilterRule[]) => persist(() => onRulesChange(next));
+
+  async function saveRule() {
     const trimmedValue = value.trim();
     if (!trimmedValue) {
       setRuleError("规则内容不能为空");
       return;
     }
-    if (target === "senderUid" && !/^[1-9]\d*$/.test(trimmedValue)) {
+    if (target === "senderUid" && (!/^[1-9]\d*$/.test(trimmedValue) || !Number.isSafeInteger(Number(trimmedValue)))) {
       setRuleError("UID 必须是大于 0 的十进制整数");
       return;
+    }
+    if (operator === "regex") {
+      try { new RegExp(trimmedValue); } catch {
+        setRuleError("正则表达式无效，请检查括号和转义符");
+        return;
+      }
     }
 
     setRuleError("");
     const displayName =
       name.trim() ||
       `${TARGET_LABELS[target]} ${OPERATOR_LABELS[operator]} ${trimmedValue}`;
-    onRulesChange([
-      ...rules,
-      {
-        id: createRuleId(),
-        enabled: true,
-        name: displayName,
-        target,
-        operator,
-        value: trimmedValue,
-        action,
-      },
-    ]);
-    setName("");
-    setValue("");
+    const next = {
+      id: editing?.id ?? createRuleId(),
+      enabled: editing?.enabled ?? true,
+      name: displayName,
+      target, operator, value: trimmedValue, action,
+      ...(action === "highlight" && highlightColor ? { highlightColor } : {}),
+    };
+    const saved = await saveRules(editing ? rules.map(rule => rule.id === editing.id ? next : rule) : [...rules, next]);
+    if (saved) setDraft();
   }
 
   function updateRule(ruleId: string, patch: Partial<FilterRule>) {
-    onRulesChange(
+    void saveRules(
       rules.map((rule) =>
         rule.id === ruleId
           ? {
@@ -134,12 +182,14 @@ export function FilterSettings({
     );
   }
 
-  function deleteRule(ruleId: string) {
-    onRulesChange(rules.filter((rule) => rule.id !== ruleId));
+  async function deleteRule(ruleId: string) {
+    if (await saveRules(rules.filter((rule) => rule.id !== ruleId)) && editingId === ruleId) setDraft();
   }
 
   return (
     <SettingsPage>
+      {testing && <FilterRuleTester config={{ ...config, filter: { ...config.filter, rules } }} onBack={() => setTesting(false)} />}
+      <fieldset hidden={testing} disabled={saving} aria-busy={saving} className={testing ? "hidden" : "m-0 grid min-w-0 grid-cols-1 gap-3 border-0 p-0"}>
       {pausedFanMedalRooms.map((room) => (
         <p
           className="drift-theme-transition m-0 rounded-lg border border-[var(--drift-ui-warning-border)] bg-[var(--drift-ui-warning-soft)] px-3 py-2 text-[12px] leading-5 text-[var(--drift-ui-warning)]"
@@ -151,13 +201,11 @@ export function FilterSettings({
       ))}
       <SettingsSection
         actions={
-          <span className="drift-theme-transition text-[11px] text-[var(--drift-ui-muted)]">
-            {rules.length} 条已保存
-          </span>
+          <Button size="sm" onClick={() => setTesting(true)}>规则测试</Button>
         }
-        title="新增规则"
+        title={editing ? "编辑规则" : "新增规则"}
       >
-        <div className="grid min-w-0 grid-cols-2 items-end gap-3 px-4 py-4 max-[519px]:grid-cols-1">
+        <div ref={form} className="grid min-w-0 grid-cols-2 items-end gap-3 px-4 py-4 max-[519px]:grid-cols-1">
           <label className="col-span-2 grid min-w-0 gap-1.5 text-[12px] font-semibold text-drift-ink max-[519px]:col-span-1">
             规则名称（可选）
             <Input
@@ -232,13 +280,20 @@ export function FilterSettings({
               ))}
             </Select>
           </label>
-          <Button
-            className="col-span-2 min-w-0 justify-self-end max-[519px]:col-span-1 max-[519px]:w-full"
-            onClick={addRule}
-            variant="primary"
-          >
-            新增规则
-          </Button>
+          {action === "highlight" && (
+            <>
+              <div className="col-span-full flex flex-wrap items-center justify-between gap-2 text-[12px] font-semibold">
+                <span>{target === "senderUid" ? "关注颜色" : "高亮颜色"}</span>
+                <ColorSelector label="高亮颜色" value={ruleColor({ target, highlightColor })} onChange={setHighlightColor} />
+                <Button size="sm" variant="ghost" disabled={!highlightColor} onClick={() => setHighlightColor(undefined)}>恢复默认色</Button>
+              </div>
+              <HighlightPreview rule={{ target, operator, value, highlightColor }} appearance={config.appearance} />
+            </>
+          )}
+          <div className="col-span-full flex justify-end gap-2">
+            {editing && <Button onClick={() => setDraft()}>取消编辑</Button>}
+            <Button onClick={saveRule} variant="primary">{editing ? "保存修改" : "新增规则"}</Button>
+          </div>
         </div>
         {ruleError ? (
           <p
@@ -250,6 +305,8 @@ export function FilterSettings({
         ) : null}
       </SettingsSection>
 
+      {onBlockedWordsChange && <BlockedWordsEditor words={config.filter.blockedWords}
+        onSave={words => persist(() => onBlockedWordsChange(words))} />}
       <SettingsSection
         actions={
           <span className="drift-theme-transition text-[11px] text-[var(--drift-ui-muted)]">{rules.length} 条</span>
@@ -298,30 +355,22 @@ export function FilterSettings({
                         : "border-[var(--drift-ui-signal)] bg-[var(--drift-ui-selected)] text-[var(--drift-ui-signal-text)]",
                   )}
                 >
+                  {rule.action === "highlight" && <span className="mr-1 inline-block size-2 rounded-full" style={{ backgroundColor: ruleColor(rule) }} />}
                   {isFollowedUserRule(rule)
                     ? "关注高亮"
                     : ACTION_LABELS[rule.action]}
                 </span>
-                <Button
-                  className="max-[519px]:col-start-2"
-                  onClick={() => deleteRule(rule.id)}
-                  size="sm"
-                  variant="danger"
-                >
-                  删除
-                </Button>
+                <div className="flex justify-end gap-1 max-[519px]:col-span-full">
+                  <Button size="sm" onClick={() => setDraft(rule)}>编辑</Button>
+                  <Button size="sm" variant="danger" onClick={() => deleteRule(rule.id)}>删除</Button>
+                </div>
               </div>
             ))}
           </div>
         )}
       </SettingsSection>
+      </fieldset>
+      {!testing && saveError && <p role="alert" className="sticky bottom-0 m-0 rounded-lg bg-[var(--drift-ui-raised)] px-3 py-2 text-xs text-[var(--drift-ui-danger)]">{saveError}</p>}
     </SettingsPage>
   );
-}
-
-function createRuleId() {
-  if ("randomUUID" in crypto) {
-    return crypto.randomUUID();
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }

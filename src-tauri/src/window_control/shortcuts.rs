@@ -17,6 +17,89 @@ pub struct ShortcutChanged {
     pub shortcut: String,
 }
 
+// 先保住新组合再释放旧组合。启动时旧组合也可能已被另一个实例占用。
+fn replace_binding(
+    app: &AppHandle,
+    slot: &std::sync::Mutex<ShortcutBinding>,
+    next: &ShortcutBinding,
+) -> Result<ShortcutBinding, String> {
+    let mut current = slot.lock().map_err(|error| error.to_string())?;
+    let manager = app.global_shortcut();
+    let previous_registered = manager.is_registered(current.shortcut);
+    switch_registered_shortcut(
+        current.shortcut,
+        next.shortcut,
+        previous_registered,
+        |key| {
+            manager
+                .register(key)
+                .map_err(|error| format!("注册 {} 失败：{error}", next.label))
+        },
+        |key| manager.unregister(key).map_err(|error| error.to_string()),
+    )?;
+    Ok(std::mem::replace(&mut *current, next.clone()))
+}
+
+fn switch_registered_shortcut(
+    previous: Shortcut,
+    next: Shortcut,
+    previous_registered: bool,
+    register: impl FnOnce(Shortcut) -> Result<(), String>,
+    mut unregister: impl FnMut(Shortcut) -> Result<(), String>,
+) -> Result<(), String> {
+    if previous_registered && previous == next {
+        return Ok(());
+    }
+    register(next)?;
+    if previous_registered {
+        if let Err(error) = unregister(previous) {
+            unregister(next).map_err(|cleanup| format!("{error}；撤销新快捷键失败：{cleanup}"))?;
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+
+    #[test]
+    fn occupied_shortcut_keeps_old_binding_and_failed_release_undoes_new_key() {
+        let old = default_shortcut_binding().shortcut;
+        let new = default_overlay_shortcut_binding().shortcut;
+        let mut removed = vec![];
+        let occupied = switch_registered_shortcut(
+            old,
+            new,
+            true,
+            |_| Err("occupied".into()),
+            |key| {
+                removed.push(key);
+                Ok(())
+            },
+        );
+        assert!(occupied.is_err());
+        assert!(removed.is_empty());
+        let failed = switch_registered_shortcut(
+            old,
+            new,
+            true,
+            |_| Ok(()),
+            |key| {
+                removed.push(key);
+                if key == old {
+                    Err("cannot release".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(failed.is_err());
+        assert_eq!(removed, [old, new]);
+    }
+}
+
 pub fn set_edit_mode_shortcut(
     app: AppHandle,
     state: State<'_, EditModeState>,
@@ -24,19 +107,7 @@ pub fn set_edit_mode_shortcut(
 ) -> Result<EditModeChanged, String> {
     let next_binding = parse_shortcut_binding(&shortcut)?;
     ensure_shortcut_available(&state, &next_binding, ShortcutKind::EditMode)?;
-    let previous_binding = {
-        let mut current = state.shortcut.lock().map_err(|error| error.to_string())?;
-        let previous = current.clone();
-        *current = next_binding.clone();
-        previous
-    };
-
-    app.global_shortcut()
-        .unregister(previous_binding.shortcut)
-        .map_err(|error| error.to_string())?;
-    app.global_shortcut()
-        .register(next_binding.shortcut)
-        .map_err(|error| error.to_string())?;
+    let previous_binding = replace_binding(&app, &state.shortcut, &next_binding)?;
 
     tracing::info!(
         target: "livebell::window",
@@ -46,8 +117,9 @@ pub fn set_edit_mode_shortcut(
     );
 
     let payload = current_edit_mode_payload(&state)?;
-    app.emit("edit-mode-changed", &payload)
-        .map_err(|error| error.to_string())?;
+    if let Err(error) = app.emit("edit-mode-changed", &payload) {
+        tracing::warn!(%error, "edit shortcut changed but notification failed");
+    }
     Ok(payload)
 }
 
@@ -58,22 +130,7 @@ pub fn set_overlay_window_shortcut(
 ) -> Result<ShortcutChanged, String> {
     let next_binding = parse_shortcut_binding(&shortcut)?;
     ensure_shortcut_available(&state, &next_binding, ShortcutKind::OverlayWindow)?;
-    let previous_binding = {
-        let mut current = state
-            .overlay_shortcut
-            .lock()
-            .map_err(|error| error.to_string())?;
-        let previous = current.clone();
-        *current = next_binding.clone();
-        previous
-    };
-
-    app.global_shortcut()
-        .unregister(previous_binding.shortcut)
-        .map_err(|error| error.to_string())?;
-    app.global_shortcut()
-        .register(next_binding.shortcut)
-        .map_err(|error| error.to_string())?;
+    let previous_binding = replace_binding(&app, &state.overlay_shortcut, &next_binding)?;
 
     tracing::info!(
         target: "livebell::window",
@@ -94,22 +151,7 @@ pub fn set_send_danmaku_shortcut(
 ) -> Result<ShortcutChanged, String> {
     let next_binding = parse_shortcut_binding(&shortcut)?;
     ensure_shortcut_available(&state, &next_binding, ShortcutKind::SendDanmaku)?;
-    let previous_binding = {
-        let mut current = state
-            .send_shortcut
-            .lock()
-            .map_err(|error| error.to_string())?;
-        let previous = current.clone();
-        *current = next_binding.clone();
-        previous
-    };
-
-    app.global_shortcut()
-        .unregister(previous_binding.shortcut)
-        .map_err(|error| error.to_string())?;
-    app.global_shortcut()
-        .register(next_binding.shortcut)
-        .map_err(|error| error.to_string())?;
+    let previous_binding = replace_binding(&app, &state.send_shortcut, &next_binding)?;
 
     tracing::info!(
         target: "livebell::window",

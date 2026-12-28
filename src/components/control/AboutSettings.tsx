@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useSettingsAction } from "../../hooks/control/useSettingsAction";
 import { openExternalUrl } from "../../utils/openExternal";
 import type { AppUpdateState } from "../../hooks/control/useAppUpdate";
 import type { UpdateConfig } from "../../types/config";
@@ -32,6 +33,7 @@ export function AboutSettings({
   updateState,
   updateConfig,
 }: AboutSettingsProps) {
+  const updatePreference = useSettingsAction();
   const isBusy =
     updateState.status === "checking" ||
     updateState.status === "downloading" ||
@@ -123,14 +125,16 @@ export function AboutSettings({
             <Toggle
               aria-label="启动时自动检查更新"
               checked={updateConfig.checkOnStartup}
+              disabled={updatePreference.busy}
               onCheckedChange={(checked) =>
-                onUpdateConfigChange({ checkOnStartup: checked })
+                void updatePreference.run(() => onUpdateConfigChange({ checkOnStartup: checked }))
               }
             />
           }
           description="启动后静默检查，不会自动安装"
           label="自动检查"
         />
+        {updatePreference.error && <StatusBanner title="自动检查设置保存失败" description={updatePreference.error} tone="danger" />}
         {updateState.checkedAt ? (
           <SettingsRow
             control={

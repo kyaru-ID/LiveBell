@@ -1,10 +1,12 @@
-import type { MouseEvent } from "react";
-import { BarChart3, Beaker, Check, History } from "lucide-react";
+import { useState, type MouseEvent } from "react";
+import { Activity, BarChart3, Beaker, Check, History } from "lucide-react";
 import type { RoomSourceOption } from "../types/roomSession";
 import type { ScopedStatsSnapshots } from "../utils/danmakuStats";
 import { DanmakuHistoryDrawer, type HistoryMessage } from "./DanmakuHistoryDrawer";
+import type { HistoryFeed } from "../utils/danmakuHistory";
+import { RenderPerformanceDrawer, type PerformancePanel } from "./RenderPerformanceDrawer";
 import { DanmakuStatsDrawer } from "./DanmakuStatsDrawer";
-import { MockDanmakuPanel } from "./MockDanmakuPanel";
+import { MockDanmakuPanel, type MockDanmakuPanelProps } from "./MockDanmakuPanel";
 import { OverlayControlDock } from "./OverlayControlDock";
 import { IconButton, Tooltip, TooltipProvider } from "./ui";
 
@@ -14,19 +16,14 @@ export type OverlayResizeDirection =
   | "SouthEast"
   | "SouthWest";
 
-export type OverlayMockProps = {
-  active: boolean;
-  rate: number;
-  totalGenerated: number;
-  onStart: () => void;
-  onStop: () => void;
-  onRateChange: (rate: number) => void;
-  onBurst: () => void;
-};
+export type OverlayMockProps = Omit<MockDanmakuPanelProps, "className" | "raised">;
 
 type OverlayEditWorkspaceProps = {
   historyInitialQuery?: string;
-  historyMessages: HistoryMessage[];
+  historyMessages?: HistoryMessage[];
+  historyFeed?: HistoryFeed;
+  performancePanel?: PerformancePanel | null;
+  onTogglePerformance?: () => void;
   mock: OverlayMockProps | null;
   onDragStart: (event: MouseEvent<HTMLElement>) => void;
   onExit: () => void;
@@ -70,7 +67,8 @@ const RESIZE_DIRECTIONS = [
 ] as const;
 
 export function OverlayEditWorkspace(props: OverlayEditWorkspaceProps) {
-  const drawerOpen = props.showHistory || props.showStats;
+  const [mockExpanded, setMockExpanded] = useState(true);
+  const drawerOpen = props.showHistory || props.showStats || !!props.performancePanel;
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -91,7 +89,11 @@ export function OverlayEditWorkspace(props: OverlayEditWorkspaceProps) {
 
         <OverlayControlDock
           drawerOpen={drawerOpen}
+          onTogglePerformance={props.onTogglePerformance}
+          showPerformance={!!props.performancePanel}
           mockActive={props.mock?.active ?? null}
+          mockExpanded={mockExpanded}
+          onToggleMock={() => setMockExpanded(value => !value)}
           onExit={props.onExit}
           onToggleHistory={props.onToggleHistory}
           onToggleStats={props.onToggleStats}
@@ -103,7 +105,7 @@ export function OverlayEditWorkspace(props: OverlayEditWorkspaceProps) {
         {props.mock ? (
           <MockDanmakuPanel
             {...props.mock}
-            className={drawerOpen ? "overlay-covered-on-narrow" : undefined}
+            className={!mockExpanded ? "is-collapsed" : drawerOpen ? "overlay-covered-on-narrow" : undefined}
             raised={props.raiseMock}
           />
         ) : null}
@@ -111,7 +113,7 @@ export function OverlayEditWorkspace(props: OverlayEditWorkspaceProps) {
         {props.showHistory ? (
           <DanmakuHistoryDrawer
             initialQuery={props.historyInitialQuery}
-            messages={props.historyMessages}
+            {...(props.historyFeed ? { feed: props.historyFeed } : { messages: props.historyMessages ?? [] })}
             onClose={props.onToggleHistory}
             roomSources={props.roomSources}
           />
@@ -120,9 +122,14 @@ export function OverlayEditWorkspace(props: OverlayEditWorkspaceProps) {
           <DanmakuStatsDrawer
             onClose={props.onToggleStats}
             roomSources={props.roomSources}
+            feed={props.historyFeed}
             snapshots={props.statsSnapshots}
           />
         ) : null}
+
+        {props.performancePanel && props.onTogglePerformance && (
+          <RenderPerformanceDrawer {...props.performancePanel} onClose={props.onTogglePerformance} />
+        )}
 
         {drawerOpen ? (
           <nav
@@ -133,7 +140,10 @@ export function OverlayEditWorkspace(props: OverlayEditWorkspaceProps) {
               <Tooltip content="Mock 控制">
                 <IconButton
                   aria-label="显示 Mock 控制"
-                  onClick={props.onShowMock}
+                  onClick={() => {
+                    setMockExpanded(true);
+                    props.onShowMock();
+                  }}
                   size="sm"
                 >
                   <Beaker aria-hidden="true" size={14} />
@@ -162,6 +172,19 @@ export function OverlayEditWorkspace(props: OverlayEditWorkspaceProps) {
                 <BarChart3 aria-hidden="true" size={14} />
               </IconButton>
             </Tooltip>
+            {props.onTogglePerformance && (
+              <Tooltip content="渲染性能">
+                <IconButton
+                  active={!!props.performancePanel}
+                  aria-label="显示渲染性能"
+                  aria-pressed={!!props.performancePanel}
+                  onClick={props.onTogglePerformance}
+                  size="sm"
+                >
+                  <Activity aria-hidden="true" size={14} />
+                </IconButton>
+              </Tooltip>
+            )}
             <Tooltip content="完成编辑">
               <IconButton
                 aria-label="完成编辑"

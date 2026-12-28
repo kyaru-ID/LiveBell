@@ -7,12 +7,14 @@ import {
 } from "react";
 import type { CSSProperties, MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { emit, listen } from "@tauri-apps/api/event";
+import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ConnectRoomWindow } from "./components/ConnectRoomWindow";
 import { StreamerDialogWindow } from "./components/StreamerDialogWindow";
 import { HomeWindow } from "./components/HomeWindow";
 import { ControlPanel } from "./components/control/ControlPanel";
+import { useRenderPerformance } from "./components/RenderPerformanceDrawer";
+import { danmakuStyle } from "./utils/danmakuAppearance";
 import { DanmakuOverlay } from "./components/DanmakuOverlay";
 import {
   OnlineCountBadges,
@@ -110,6 +112,8 @@ function App() {
   const windowLabel = getCurrentWindow().label;
   const [isClickThrough, setIsClickThrough] = useState(true);
   const [isEditMode, setIsEditMode] = useState(false);
+  const [showPerformance, setShowPerformance] = useState(false);
+  const stageRef = useRef<HTMLElement>(null);
   const [shortcut, setShortcut] = useState(DEFAULT_SHORTCUT);
   const [trackCount, setTrackCount] = useState(MIN_TRACK_COUNT);
   // 多房间并行连接：同接数按会话分开存（只留一个值的话，几个房间会互相覆盖）。
@@ -136,7 +140,14 @@ function App() {
   const {
     enqueueLiveBatch,
     handleMockRateChange,
-    historySnapshot,
+    clearMockDanmaku,
+    simulateMessage,
+    setMockSettings,
+    mockEnabled,
+    historyFeed,
+    metrics,
+    readRenderLoad,
+    startDanmakuItem,
     items,
     messageFlow,
     mock,
@@ -156,6 +167,7 @@ function App() {
     verticalItems,
   } = useDanmakuRuntime({
     config,
+    onlineBySession,
     roomSessions,
     roomSessionsReady,
     // 纯视频弹幕没有直播间会话；不告诉运行时会因为没有“直播源”而整条渲染循环不启动。
@@ -165,6 +177,11 @@ function App() {
     videoSeekToken,
     trackCount,
     windowLabel,
+  });
+  const performancePanel = useRenderPerformance({
+    enabled: isEditMode && showPerformance && windowLabel === "main",
+    stage: stageRef, metrics, readLoad: readRenderLoad,
+    mode: messageFlow === "vertical" ? "纵向聊天" : videoSnapshot && !roomSessions.length ? "视频弹幕" : "横向弹幕",
   });
   const verticalFlowStatusRef = useRef(
     selectSafeVerticalFlowStatus(verticalFlowStatus),
@@ -311,6 +328,11 @@ function App() {
       }
     })();
 
+    const unlistenDiagnostics = windowLabel === "main"
+      ? listen("request-pipeline-counts", () => {
+          void emitTo("control", "pipeline-counts", { ...metrics.pipeline }).catch(() => undefined);
+        })
+      : Promise.resolve(() => undefined);
     const unlistenMessage =
       windowLabel === "main"
         ? listen<DanmakuRoomBatch>("danmaku-messages", (event) => {
@@ -344,6 +366,7 @@ function App() {
     return () => {
       disposed = true;
       void unlistenMessage.then((unlisten) => unlisten());
+      void unlistenDiagnostics.then((unlisten) => unlisten());
       void unlistenOnlineCount.then((unlisten) => unlisten());
       void unlistenEditMode.then((unlisten) => unlisten());
       void unlistenConfig.then((unlisten) => unlisten());
@@ -418,12 +441,20 @@ function App() {
 
   useEffect(() => {
     if (!isEditMode) {
+      setShowPerformance(false);
       setShowHistory(false);
       setShowStats(false);
     }
   }, [isEditMode, setShowHistory, setShowStats]);
 
+  function togglePerformanceDrawer() {
+    setShowStats(false);
+    setShowHistory(false);
+    setShowPerformance(value => !value);
+  }
+
   function toggleHistoryDrawer() {
+    setShowPerformance(false);
     setShowHistory((prev) => {
       const next = !prev;
       if (next) {
@@ -434,6 +465,7 @@ function App() {
   }
 
   function toggleStatsDrawer() {
+    setShowPerformance(false);
     setShowStats((prev) => {
       const next = !prev;
       if (next) {
@@ -444,6 +476,7 @@ function App() {
   }
 
   function showMockWorkspace() {
+    setShowPerformance(false);
     setShowHistory(false);
     setShowStats(false);
   }
@@ -493,6 +526,7 @@ function App() {
 
   return (
     <main
+      ref={stageRef}
       className={classNames(
         "relative h-screen w-screen min-w-0 overflow-hidden",
         isClickThrough && "is-click-through",
@@ -502,6 +536,7 @@ function App() {
       )}
       style={
         {
+          ...danmakuStyle(config.appearance),
           "--danmaku-font-size": `${config.appearance.fontSize}px`,
           "--danmaku-opacity": config.appearance.opacity,
           // 表情大小：只缩放弹幕里的表情图片（对齐 C# 老版「表情大小」滑块 50–200%）。
@@ -514,6 +549,7 @@ function App() {
       ) : null}
       {messageFlow === "vertical" ? (
         <VerticalChatOverlay
+          panel={config.appearance}
           items={verticalItems}
           onItemsPruned={pruneVerticalItems}
           showEmotes={config.messageDisplay.showEmotes}
@@ -522,6 +558,7 @@ function App() {
         <DanmakuOverlay
           items={items}
           onItemDone={removeDanmakuItem}
+          onItemStart={startDanmakuItem}
           paused={videoPaused}
           showEmotes={config.messageDisplay.showEmotes}
           showUsername={config.appearance.showUsername}
@@ -538,16 +575,24 @@ function App() {
       ) : null}
       {isEditMode ? (
         <OverlayEditWorkspace
-          historyMessages={historySnapshot}
+          historyFeed={historyFeed}
+          performancePanel={performancePanel}
+          onTogglePerformance={togglePerformanceDrawer}
           mock={
             config.mockPanelEnabled
               ? {
                   active: mock.active,
                   onBurst: triggerMockBurst,
+                  onClear: clearMockDanmaku,
                   onRateChange: handleMockRateChange,
                   onStart: startMockDanmaku,
                   onStop: stopMockDanmaku,
-                  rate: mock.rate,
+                  rate: mock.settings.rate,
+                  settings: mock.settings,
+                  elapsed: mock.elapsed,
+                  blocked: !mockEnabled,
+                  onSettings: setMockSettings,
+                  onManual: simulateMessage,
                   totalGenerated: mock.totalGenerated,
                 }
               : null

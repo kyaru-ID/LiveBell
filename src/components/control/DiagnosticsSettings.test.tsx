@@ -31,6 +31,7 @@ test("keeps diagnostics commands and expandable steps", async () => {
     <DiagnosticsSettings
       apiTestError=""
       apiTestSteps={[TEST_STEP]}
+      onRoomIdChange={vi.fn()}
       draftRoomId="123456"
       expandedApiStepKey={null}
       isApiTesting={false}
@@ -76,6 +77,7 @@ test("keeps export failure visible and restores the export action", async () => 
     <DiagnosticsSettings
       apiTestError=""
       apiTestSteps={[]}
+      onRoomIdChange={vi.fn()}
       draftRoomId="123456"
       expandedApiStepKey={null}
       isApiTesting={false}

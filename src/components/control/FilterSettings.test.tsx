@@ -1,12 +1,77 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import type { FilterRule } from "../../types/config";
+import { DEFAULT_APP_CONFIG, type FilterRule } from "../../types/config";
 import {
   EMPTY_FILTER_RUNTIME_STATUS,
   type FilterRuntimeStatus,
 } from "../../types/filterRuntime";
 import { FilterSettings } from "./FilterSettings";
+
+test("离线规则测试展示命中规则、旧版屏蔽词优先级和抽奖开关，测试不保存", async () => {
+  const user = userEvent.setup();
+  const save = vi.fn();
+  const rule: FilterRule = {
+    id: "highlight", name: "点歌", value: "点歌", enabled: true,
+    target: "text", action: "highlight", operator: "contains", highlightColor: "#43aabb",
+  };
+  render(<FilterSettings
+    config={{ ...DEFAULT_APP_CONFIG,
+      filter: { rules: [rule], blockedWords: ["刷屏"] },
+      messageDisplay: { ...DEFAULT_APP_CONFIG.messageDisplay, showLottery: false },
+    }}
+    rules={[rule]} runtimeStatus={EMPTY_FILTER_RUNTIME_STATUS} onRulesChange={save} />);
+  await user.click(screen.getByRole("button", { name: "规则测试" }));
+  const sample = screen.getByLabelText("弹幕内容");
+  fireEvent.change(sample, { target: { value: "我来点歌" } });
+  expect(screen.getByRole("status")).toHaveTextContent("命中 1 条");
+  const result = within(screen.getByRole("region", { name: "测试结果" }));
+  expect(result.getByText("点歌")).toHaveStyle({ color: "#43aabb" });
+  fireEvent.change(sample, { target: { value: "点歌刷屏" } });
+  expect(screen.getByRole("status")).toHaveTextContent("已屏蔽命中 2 条");
+  expect(screen.getByText(/屏蔽优先/)).toBeVisible();
+  await user.selectOptions(screen.getByLabelText("消息类型"), "lottery");
+  expect(screen.getByRole("status")).toHaveTextContent("已关闭抽奖弹幕");
+  expect(save).not.toHaveBeenCalled();
+});
+
+test("修改已停用规则的颜色时不更换 ID、不重新启用", async () => {
+  const user = userEvent.setup();
+  const save = vi.fn();
+  const rule: FilterRule = {
+    id: "alice", name: "关注 Alice", enabled: false, target: "senderUid",
+    operator: "equals", value: "42", action: "highlight",
+  };
+  render(<FilterSettings rules={[rule]} runtimeStatus={EMPTY_FILTER_RUNTIME_STATUS} onRulesChange={save} />);
+  await user.click(screen.getByRole("button", { name: "编辑" }));
+  await user.click(screen.getByRole("button", { name: "高亮颜色 · 浅蓝" }));
+  const preview = screen.getByRole("img", { name: "高亮效果预览" });
+  expect(preview.querySelector(".filter-sample")).toHaveStyle({ "--danmaku-follow": "#94dfff" });
+  expect(save).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "保存修改" }));
+  expect(save).toHaveBeenCalledWith([{ ...rule, highlightColor: "#94dfff" }]);
+});
+
+test("过滤保存失败后保留高亮草稿，进入测试再返回后可以重试", async () => {
+  const user = userEvent.setup();
+  const save = vi.fn().mockRejectedValueOnce(new Error("写入失败")).mockResolvedValue(undefined);
+  render(<FilterSettings rules={[]} runtimeStatus={EMPTY_FILTER_RUNTIME_STATUS} onRulesChange={save} />);
+  await user.type(screen.getByLabelText("规则值"), "晚安");
+  await user.selectOptions(screen.getByLabelText("规则动作"), "highlight");
+  await user.click(screen.getByRole("button", { name: "高亮颜色 · 浅蓝" }));
+  const preview = screen.getByRole("img", { name: "高亮效果预览" });
+  expect(within(preview).getByText("晚安")).toHaveStyle({ color: "#94dfff" });
+  await user.click(screen.getByRole("button", { name: "新增规则" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("过滤设置保存失败");
+  await user.click(screen.getByRole("button", { name: "规则测试" }));
+  expect(screen.getByRole("status")).toHaveTextContent("命中 0 条");
+  await user.click(screen.getByRole("button", { name: "返回列表" }));
+  expect(screen.getByLabelText("规则值")).toHaveValue("晚安");
+  await user.click(screen.getByRole("button", { name: "新增规则" }));
+  expect(save).toHaveBeenLastCalledWith([expect.objectContaining({ value: "晚安", highlightColor: "#94dfff" })]);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByLabelText("规则值")).toHaveValue("");
+});
 
 const RUNTIME_STATUS: FilterRuntimeStatus = {
   rooms: [

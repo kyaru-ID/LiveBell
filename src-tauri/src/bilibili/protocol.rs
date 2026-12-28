@@ -204,6 +204,7 @@ fn empty_live_message(
         is_lottery: false,
         timestamp,
         gift_name: None,
+        gift_icon: None,
         gift_count: None,
         guard_level: None,
         guard_name: None,
@@ -699,6 +700,24 @@ fn is_allowed_emote_host(host: &str) -> bool {
         || host.ends_with(".bilibili.com")
 }
 
+fn gift_icon_url(raw: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(raw.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !is_allowed_emote_host(url.host_str()?)
+        || !matches!(
+            url.path().rsplit_once('.')?.1.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "webp"
+        )
+    {
+        return None;
+    }
+    url.set_scheme("https").ok()?;
+    Some(url.to_string())
+}
+
 fn try_extract_gift_message(value: &Value) -> Option<LiveMessage> {
     let data = value.get("data")?;
     let user = string_field(data, &["uname", "username"]).unwrap_or("匿名用户");
@@ -723,6 +742,7 @@ fn try_extract_gift_message(value: &Value) -> Option<LiveMessage> {
     message.sender_uid = (uid > 0).then_some(uid);
     message.gift_name = Some(gift_name.to_string());
     message.gift_count = Some(count);
+    message.gift_icon = string_path(data, &["gift_info", "img_basic"]).and_then(gift_icon_url);
     Some(message)
 }
 
@@ -731,7 +751,8 @@ fn try_extract_guard_message(value: &Value) -> Option<LiveMessage> {
     let user = string_field(data, &["username", "uname"]).unwrap_or("匿名用户");
     let guard_level = u64_field(data, &["guard_level"])
         .and_then(|level| u8::try_from(level).ok())
-        .unwrap_or(3);
+        .filter(|level| (1..=3).contains(level))
+        .unwrap_or(0);
     let guard_name = guard_name(guard_level);
     let count = u64_field(data, &["num", "gift_num", "count"]).unwrap_or(1);
     let uid = u64_field(data, &["uid"]).unwrap_or(0);
@@ -755,7 +776,7 @@ fn try_extract_guard_message(value: &Value) -> Option<LiveMessage> {
         timestamp,
     );
     message.sender_uid = (uid > 0).then_some(uid);
-    message.guard_level = Some(guard_level);
+    message.guard_level = (guard_level != 0).then_some(guard_level);
     message.guard_name = Some(guard_name.to_string());
     Some(message)
 }
@@ -892,7 +913,8 @@ fn guard_name(level: u8) -> &'static str {
     match level {
         1 => "总督",
         2 => "提督",
-        _ => "舰长",
+        3 => "舰长",
+        _ => "大航海",
     }
 }
 
@@ -989,6 +1011,7 @@ mod tests {
                 "uid": 42,
                 "uname": "送礼用户",
                 "giftName": "小花花",
+                "gift_info": {"img_basic":"http://i0.hdslb.com/bfs/gift/flower.png"},
                 "num": 3,
                 "timestamp": 1710000000
             }
@@ -1001,9 +1024,26 @@ mod tests {
         assert_eq!(message.user, "送礼用户");
         assert_eq!(message.text, "送礼用户 送出 小花花 x3");
         assert_eq!(message.gift_name.as_deref(), Some("小花花"));
+        assert_eq!(
+            message.gift_icon.as_deref(),
+            Some("https://i0.hdslb.com/bfs/gift/flower.png")
+        );
+        assert!(super::gift_icon_url("https://hdslb.com.example.org/icon.jpg").is_none());
+        assert!(super::gift_icon_url("https://i0.hdslb.com/icon.svg").is_none());
         assert_eq!(message.gift_count, Some(3));
         assert_eq!(message.sender_uid, Some(42));
         assert_eq!(message.current_room_fan_medal, None);
+    }
+
+    #[test]
+    fn unknown_guard_level_does_not_count_as_captain() {
+        for level in [json!(null), json!(0), json!(4), json!(300)] {
+            let message = parse_message(json!({
+                "cmd": "GUARD_BUY", "data": { "username": "观众", "guard_level": level }
+            }));
+            assert_eq!(message.guard_level, None);
+            assert_eq!(message.text, "观众 开通 大航海");
+        }
     }
 
     #[test]

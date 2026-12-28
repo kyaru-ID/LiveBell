@@ -1,5 +1,6 @@
 export type DanmakuRecordingFile = {
   roomId: number;
+  isVideo?: boolean;
   fileName: string;
 };
 

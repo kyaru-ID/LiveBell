@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { DEFAULT_APP_CONFIG } from "../../types/config";
 import type {
   AppConfig,
   AppearanceConfig,
@@ -89,23 +90,15 @@ export function useControlConfig({
   }
 
   async function resetAppearance() {
-    await updateAppearance({
-      fontSize: 20,
-      fontFamily: "system",
-      opacity: 0.94,
-      scrollDuration: 12,
-      density: "high",
-      showUsername: false,
-      color: "white",
-      messageFlow: "horizontal",
-      verticalOverflowPolicy: "realtime",
-    });
+    const { theme: _theme, ...defaults } = DEFAULT_APP_CONFIG.appearance;
+    await updateAppearance(defaults);
   }
 
   return {
     resetAppearance,
     saveConfig,
     saveFilterRules,
+    updateFilter,
     updateAppearance,
     updateMessageDisplay,
     updateUpdateConfig,

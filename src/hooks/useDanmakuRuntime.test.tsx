@@ -122,6 +122,45 @@ afterEach(() => {
 });
 
 describe("useDanmakuRuntime room batches", () => {
+  test("诊断按首个过滤原因计数，并区分通过过滤和消息总量", () => {
+    const config = configWithRules([uidRule("hide")], ["屏蔽"]);
+    config.messageDisplay = { ...config.messageDisplay, showGift: false };
+    const { result } = renderHook(() => useDanmakuRuntime({
+      config, roomSessions: CONNECTED_SESSIONS, trackCount: 3, windowLabel: "main",
+    }));
+    act(() => enqueueBatch(result.current, [
+      { ...unknownDanmaku("a", "屏蔽"), senderUid: 42 },
+      { ...unknownDanmaku("b"), senderUid: 42 },
+      { ...unknownDanmaku("c"), kind: "gift" },
+      unknownDanmaku("d"),
+    ]));
+    expect(result.current.metrics.pipeline).toEqual({ received: 4, accepted: 1, byType: 1, byWord: 1, byRule: 1 });
+  });
+
+  test("视频已上屏再暂停时，直播使用预留轨道，冻结中的轨道保持占用", () => {
+    vi.useFakeTimers();
+    const { result, rerender } = renderHook(({ paused }) => useDanmakuRuntime({
+      config: DEFAULT_APP_CONFIG, roomSessions: CONNECTED_SESSIONS,
+      videoActive: true, videoPaused: paused, trackCount: 3, windowLabel: "main",
+    }), { initialProps: { paused: false } });
+    act(() => {
+      result.current.enqueueLiveBatch({
+        sessionId: "video:1:1", roomId: 1, sourceKind: "video", activeSourceCount: 1,
+        messages: ["1", "2", "3"].map(id => ({ id, roomId: 1, kind: "danmaku", user: "", text: id })),
+      });
+      vi.advanceTimersByTime(300);
+    });
+    expect(result.current.items.map(item => item.track)).toEqual([0, 1]);
+    rerender({ paused: true });
+    act(() => { vi.advanceTimersByTime(20_000); });
+    expect(result.current.readRenderLoad().available).toBe(1);
+    act(() => {
+      enqueueBatch(result.current, [unknownDanmaku("live", "直播消息")]);
+      vi.advanceTimersByTime(300);
+    });
+    expect(result.current.items.find(item => !item.isVideo)?.track).toBe(2);
+  });
+
   test("暂停视频时继续显示直播弹幕，并保留视频待播消息直到恢复", () => {
     vi.useFakeTimers();
     const { result, rerender } = renderHook(({ paused }) => useDanmakuRuntime({
@@ -762,10 +801,69 @@ describe("useDanmakuRuntime flow routing", () => {
     expect(result.current.statsSnapshot.totalMessages).toBe(1);
   });
 
+  test.each(["horizontal", "vertical"] as const)("%s 模拟保留颜色，清屏只清显示和队列", (messageFlow) => {
+    vi.useFakeTimers();
+    const config = {
+      ...DEFAULT_APP_CONFIG, mockPanelEnabled: true,
+      appearance: { ...DEFAULT_APP_CONFIG.appearance, messageFlow },
+    };
+    const { result } = renderHook(() => useDanmakuRuntime({
+      config, roomSessions: [], trackCount: 3, windowLabel: "main",
+    }));
+    act(() => {
+      result.current.setShowStats(true);
+      result.current.setShowHistory(true);
+      result.current.simulateMessage({ kind: "danmaku", user: "甲", text: "绿色", color: "#00ff00" });
+      vi.advanceTimersByTime(500);
+    });
+    const visible = () => messageFlow === "horizontal" ? result.current.items : result.current.verticalItems;
+    expect(visible()[0]).toMatchObject({ text: "绿色", textColor: "#00ff00" });
+    act(() => {
+      result.current.triggerMockBurst();
+      result.current.clearMockDanmaku();
+      vi.advanceTimersByTime(2000);
+    });
+    expect(visible()).toEqual([]);
+    expect(result.current.historySnapshot).toHaveLength(81);
+    expect(result.current.statsSnapshot.totalMessages).toBe(81);
+    expect(result.current.mock.totalGenerated).toBe(81);
+  });
+
+  test.each(["直播", "视频"])("切换到%s后过时的模拟回调不能清屏或插入消息", source => {
+    vi.useFakeTimers();
+    const config = { ...DEFAULT_APP_CONFIG, mockPanelEnabled: true };
+    const { result, rerender } = renderHook((connected: boolean) => useDanmakuRuntime({
+      config, roomSessions: connected && source === "直播" ? CONNECTED_SESSIONS : [],
+      videoActive: connected && source === "视频", trackCount: 3, windowLabel: "main",
+    }), { initialProps: false });
+    const old = result.current;
+    act(() => old.startMockDanmaku());
+    act(() => vi.advanceTimersByTime(500));
+    expect(result.current.mock.totalGenerated).toBeGreaterThan(0);
+    rerender(true);
+    expect(result.current.mock).toMatchObject({ active: false, totalGenerated: 0 });
+    act(() => {
+      const messages = [unknownDanmaku("real", "真实消息")];
+      if (source === "直播") enqueueBatch(result.current, messages);
+      else result.current.enqueueLiveBatch({ sessionId: "video:6", roomId: 6, sourceKind: "video", activeSourceCount: 1, messages });
+      vi.advanceTimersByTime(500);
+    });
+    act(() => {
+      old.clearMockDanmaku();
+      old.triggerMockBurst();
+      old.startMockDanmaku();
+      vi.advanceTimersByTime(1000);
+    });
+    expect(result.current.items.map(item => item.text)).toEqual(["真实消息"]);
+    act(() => result.current.setShowHistory(true));
+    expect(result.current.historySnapshot.map(item => item.text)).toEqual(["真实消息"]);
+  });
+
   test("keeps open history synchronized when a mock burst routes vertically", () => {
     vi.useFakeTimers();
     const config: AppConfig = {
       ...DEFAULT_APP_CONFIG,
+      mockPanelEnabled: true,
       appearance: {
         ...DEFAULT_APP_CONFIG.appearance,
         messageFlow: "vertical",
@@ -774,7 +872,7 @@ describe("useDanmakuRuntime flow routing", () => {
     const { result } = renderHook(() =>
       useDanmakuRuntime({
         config,
-        roomSessions: CONNECTED_SESSIONS,
+        roomSessions: [],
         trackCount: 3,
         windowLabel: "main",
       }),

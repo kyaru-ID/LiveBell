@@ -5,7 +5,7 @@ LiveBell 本身以 MIT 许可发布（见 [LICENSE](LICENSE)）。下面的第�
 ## Drift
 
 - 仓库：<https://github.com/proudzhao/Drift>
-- 使用方式：弹幕渲染思路与过滤规则语义参考（B 站直播弹幕客户端）
+- 使用方式：在 Drift 源码基础上改造弹幕客户端，并参考及移植其弹幕渲染、历史与统计、过滤与外观、模拟消息、性能监测、录制、Chrome 视频采样和 Windows 本机通信等功能。
 - 许可：MIT License，Copyright (c) 2026 proudzhao
 
 以下为 Drift 的 MIT 许可全文：
